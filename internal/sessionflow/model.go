@@ -73,6 +73,7 @@ type NodeSpec struct {
 	Model          string   `yaml:"model,omitempty" json:"model,omitempty"`
 	Effort         string   `yaml:"effort,omitempty" json:"effort,omitempty"` // "low" | "medium" | "high" | "xhigh" | "max"
 	Sandbox        string   `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+	SessionID      string   `yaml:"session_id,omitempty" json:"sessionId,omitempty"`
 	Prompt         string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
 	Contexts       []string `yaml:"contexts,omitempty" json:"contexts,omitempty"`
 	IsolateContext bool     `yaml:"isolate_context,omitempty" json:"isolateContext,omitempty"`
@@ -118,6 +119,7 @@ type NodeRunState struct {
 	Status       RunStatus        `json:"status"`
 	Iterations   int              `json:"iterations"`
 	CLISessionID string           `json:"cliSessionId,omitempty"`
+	LiveOutput   string           `json:"liveOutput,omitempty"`
 	LatestOutput string           `json:"latestOutput,omitempty"`
 	LatestLog    string           `json:"latestLog,omitempty"`
 	LatestError  string           `json:"latestError,omitempty"`

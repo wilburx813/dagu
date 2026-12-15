@@ -409,6 +409,8 @@ func (e *Engine) MountRoutes(r chi.Router) {
 	r.Post("/sessions", e.handleCreateSession)
 	r.Get("/events", e.handleSSE)
 	r.Get("/fs-list", e.handleListLocalFS)
+	r.Get("/cli-sessions", e.handleListCLISessions)
+	r.Get("/pty", e.handleAgentResumePTY)
 
 	r.Get("/presets/nodes", e.handleListNodePresets)
 	r.Post("/presets/nodes", e.handleUpsertNodePreset)

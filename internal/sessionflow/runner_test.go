@@ -28,6 +28,9 @@ func (f *fakeCLI) RunAgent(_ context.Context, req AgentExecRequest) (string, str
 	fn := f.fn
 	f.mu.Unlock()
 	reply, sid, err := fn(idx, req)
+	if req.OnProgress != nil && sid != "" {
+		req.OnProgress(sid, "streaming:"+reply)
+	}
 	return reply, sid, "", err
 }
 
@@ -281,4 +284,46 @@ func TestContextNotesGlobalAndPerNodeAttachment(t *testing.T) {
 	// review (codex) sees ONLY global spec, NOT ref_repo
 	assert.Contains(t, promptsByHarness["codex"], "/workspace/notes/spec.md")
 	assert.NotContains(t, promptsByHarness["codex"], "/workspace/sglang")
+}
+
+func TestStreamAgentJSONOutputAndPreboundSession(t *testing.T) {
+	// 1. Verify AGY stream-json immediately reports conversation_id & live text deltas
+	agyNDJSON := strings.Join([]string{
+		`{"event":"init","conversation_id":"agy-live-123"}`,
+		`{"event":"step_update","step_update":{"conversation_id":"agy-live-123","state":"ACTIVE","step_type":"run_command"}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"agy-live-123","state":"ACTIVE","step_type":"agent_response","text_delta":"第一段"}}`,
+		`{"event":"result","result":{"conversation_id":"agy-live-123","response":"第一段完成"}}`,
+	}, "\n")
+
+	var firstSID string
+	sid, reply, _ := streamAgentJSONOutput("agy", strings.NewReader(agyNDJSON), "", func(cliSID, _ string) {
+		if firstSID == "" && cliSID != "" {
+			firstSID = cliSID
+		}
+	})
+	assert.Equal(t, "agy-live-123", firstSID)
+	assert.Equal(t, "agy-live-123", sid)
+	assert.Equal(t, "第一段完成", reply)
+
+	// 2. Verify pre-bound NodeSpec.SessionID is passed as PrevSessionID on round 1
+	dir := t.TempDir()
+	var gotPrevSID string
+	fake := &fakeCLI{}
+	fake.fn = func(_ int, req AgentExecRequest) (string, string, error) {
+		gotPrevSID = req.PrevSessionID
+		return "复审通过", req.PrevSessionID, nil
+	}
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir, fake)
+	require.NoError(t, err)
+	_, _, err = eng.SaveSessionGraph("prebound", SessionGraph{
+		Title: "绑定已有会话测试",
+		Nodes: []NodeSpec{
+			{ID: "codex_rev", Name: "Codex 复审", Kind: NodeKindAgent, Harness: "codex", SessionID: "01a27891-existing"},
+		},
+	})
+	require.NoError(t, err)
+	_, err = eng.StartRun("prebound", "", false)
+	require.NoError(t, err)
+	waitForStatus(t, eng, "prebound", RunStatusSucceeded)
+	assert.Equal(t, "01a27891-existing", gotPrevSID)
 }

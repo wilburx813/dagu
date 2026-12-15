@@ -7,6 +7,7 @@ import {
   Bot,
   CheckCircle2,
   Code2,
+  Copy,
   CopyPlus,
   FileText,
   Folder,
@@ -25,6 +26,7 @@ import {
   RotateCcw,
   Send,
   Square,
+  SquareTerminal,
   Trash2,
   UserCheck,
   X,
@@ -45,6 +47,7 @@ import { AppBarContext } from '@/contexts/AppBarContext';
 import { useLocalHarnesses } from '@/features/sessions/api';
 import { cn } from '@/lib/utils';
 import {
+  buildResumeShellCommand,
   createSessionFlow,
   createSessionTemplate,
   deleteNodePreset,
@@ -58,6 +61,7 @@ import {
   stopSessionFlowRun,
   submitSessionHumanDecision,
   upsertNodePreset,
+  useLocalCLISessions,
   useNodePresets,
   useSessionFlowDetail,
   useSessionFlowSSE,
@@ -71,6 +75,7 @@ import {
   type RunStatus,
   type SessionGraph,
 } from './api';
+import { AgentResumeModal } from './AgentResumeModal';
 import {
   buildEdgeGeometry,
   computeAutoLayout,
@@ -170,6 +175,11 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlModalOpen, setYamlModalOpen] = useState(false);
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
+  const [resumeTarget, setResumeTarget] = useState<{
+    nodeName: string;
+    harness: string;
+    cliSessionId: string;
+  } | null>(null);
 
   // Unified left shelf: 'contexts' (资料便签) | 'presets' (预制节点) | null
   const [leftShelf, setLeftShelf] = useState<LeftShelfMode>(null);
@@ -963,6 +973,11 @@ export default function SessionCanvasPage(): React.ReactElement {
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph?.nodes, selectedNodeId]
+  );
+  const { data: localCLISessionsData } = useLocalCLISessions(
+    selectedNode && selectedNode.kind !== 'human'
+      ? selectedNode.harness || 'codex'
+      : undefined
   );
   const selectedEdge = useMemo(
     () => graph?.edges.find((e) => e.id === selectedEdgeId) ?? null,
@@ -2031,6 +2046,9 @@ export default function SessionCanvasPage(): React.ReactElement {
                 : contextNotes.filter(
                     (c) => Boolean(c.global) || node.contexts?.includes(c.id)
                   );
+              const effectiveSid = !isHuman
+                ? ns?.cliSessionId || node.sessionId
+                : undefined;
 
               return (
                 <div
@@ -2133,6 +2151,30 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {!isTemplateMode && effectiveSid && (
+                        <button
+                          type="button"
+                          title={`打开交互终端 Resume 进入该 ${kindBadge} 会话 (${effectiveSid})`}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setResumeTarget({
+                              nodeName: node.name,
+                              harness: node.harness || 'codex',
+                              cliSessionId: effectiveSid,
+                            });
+                          }}
+                          className={cn(
+                            'inline-flex items-center gap-0.5 rounded border px-1.5 py-0.2 text-[10px] font-semibold transition-colors',
+                            isNodeRunning
+                              ? 'border-blue-500/60 bg-blue-500/15 text-blue-700 hover:bg-blue-500/25 dark:text-blue-300'
+                              : 'border-border bg-muted/80 text-foreground hover:bg-primary/15 hover:text-primary'
+                          )}
+                        >
+                          <SquareTerminal size={10} />
+                          Resume
+                        </button>
+                      )}
                       {ns && ns.iterations > 0 && (
                         <span className="rounded bg-muted px-1 text-[10px] font-medium text-muted-foreground">
                           #{ns.iterations}
@@ -2436,6 +2478,191 @@ export default function SessionCanvasPage(): React.ReactElement {
                       </div>
                     </div>
                   )}
+
+                  {/* 1.5 Live Resume & CLI Session Binding Box (for Agent nodes) */}
+                  {!isTemplateMode &&
+                    selectedNode.kind !== 'human' &&
+                    (() => {
+                      const activeSid =
+                        selectedNodeRun?.cliSessionId || selectedNode.sessionId;
+                      const recentSessions =
+                        localCLISessionsData?.sessions ?? [];
+                      return (
+                        <div
+                          className={cn(
+                            'space-y-2 rounded-xl border p-2.5',
+                            selectedNodeRun?.status === 'running'
+                              ? 'border-blue-500/50 bg-blue-500/8'
+                              : 'border-border bg-muted/20'
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-foreground">
+                              <SquareTerminal
+                                size={13}
+                                className="text-primary"
+                              />
+                              CLI 会话与实时 Resume
+                            </span>
+                            {selectedNodeRun?.status === 'running' && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                <Loader2 size={10} className="animate-spin" />
+                                运行中可随时进入
+                              </span>
+                            )}
+                          </div>
+
+                          {activeSid && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() =>
+                                  setResumeTarget({
+                                    nodeName: selectedNode.name,
+                                    harness: selectedNode.harness || 'codex',
+                                    cliSessionId: activeSid,
+                                  })
+                                }
+                                className="h-7 flex-1 text-xs"
+                              >
+                                <SquareTerminal size={12} className="mr-1.5" />
+                                Resume 进交互终端查看
+                              </Button>
+                              <button
+                                type="button"
+                                title="复制终端 Resume 命令（可贴入 VS Code 终端）"
+                                onClick={async () => {
+                                  const cmd = buildResumeShellCommand(
+                                    selectedNode.harness,
+                                    activeSid,
+                                    graph.workingDir
+                                  );
+                                  try {
+                                    await navigator.clipboard.writeText(cmd);
+                                    showToast('已复制终端 Resume 命令', {
+                                      variant: 'info',
+                                    });
+                                  } catch {
+                                    showToast(cmd, { variant: 'info' });
+                                  }
+                                }}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] text-foreground hover:bg-muted"
+                              >
+                                <Copy size={11} />
+                                复制命令
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={
+                                  selectedNode.sessionId ??
+                                  selectedNodeRun?.cliSessionId ??
+                                  ''
+                                }
+                                onChange={(e) =>
+                                  updateGraph((prev) => ({
+                                    ...prev,
+                                    nodes: prev.nodes.map((n) =>
+                                      n.id === selectedNode.id
+                                        ? {
+                                            ...n,
+                                            sessionId:
+                                              e.target.value.trim() ||
+                                              undefined,
+                                          }
+                                        : n
+                                    ),
+                                  }))
+                                }
+                                placeholder="留空自动新建会话，或填入/选择已有会话 ID"
+                                className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 font-mono text-[11px] text-foreground focus:border-primary focus:outline-none"
+                              />
+                              {(selectedNode.sessionId ||
+                                selectedNodeRun?.cliSessionId) && (
+                                <button
+                                  type="button"
+                                  title="清空绑定的会话 ID（下次运行将开启全新会话）"
+                                  onClick={() =>
+                                    updateGraph(
+                                      (prev) => ({
+                                        ...prev,
+                                        nodes: prev.nodes.map((n) =>
+                                          n.id === selectedNode.id
+                                            ? { ...n, sessionId: undefined }
+                                            : n
+                                        ),
+                                      }),
+                                      true
+                                    )
+                                  }
+                                  className="rounded border border-border bg-background px-1.5 py-1 text-[10px] text-muted-foreground hover:text-foreground"
+                                >
+                                  解绑
+                                </button>
+                              )}
+                            </div>
+
+                            {recentSessions.length > 0 && (
+                              <select
+                                aria-label="接管本机最近活跃会话"
+                                value=""
+                                onChange={(e) => {
+                                  const picked = e.target.value;
+                                  if (!picked) return;
+                                  updateGraph(
+                                    (prev) => ({
+                                      ...prev,
+                                      nodes: prev.nodes.map((n) =>
+                                        n.id === selectedNode.id
+                                          ? { ...n, sessionId: picked }
+                                          : n
+                                      ),
+                                    }),
+                                    true
+                                  );
+                                }}
+                                className="h-7 w-full rounded border border-border bg-background px-1.5 text-[11px] text-muted-foreground focus:border-primary focus:outline-none"
+                              >
+                                <option value="">
+                                  ↳ 或接管本机最近活跃的{' '}
+                                  {(
+                                    selectedNode.harness || 'codex'
+                                  ).toUpperCase()}{' '}
+                                  会话…
+                                </option>
+                                {recentSessions.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    [{s.id.slice(0, 8)}] {s.title}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                  {/* 1.8 Live Streaming Output while node is running */}
+                  {!isTemplateMode &&
+                    selectedNodeRun?.status === 'running' && (
+                      <div className="space-y-1.5 rounded-xl border border-blue-500/40 bg-blue-500/5 p-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                            <Loader2 size={12} className="animate-spin" />
+                            实时执行流
+                          </span>
+                        </div>
+                        <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-card p-2 font-mono text-[11px] leading-relaxed text-foreground">
+                          {selectedNodeRun.liveOutput ||
+                            '正在启动本机 CLI 会话并等待首个事件…'}
+                        </pre>
+                      </div>
+                    )}
 
                   {/* 2. Node Kind Switcher (ONLY Agent & Human) */}
                   <div className="space-y-1.5">
@@ -3169,6 +3396,17 @@ export default function SessionCanvasPage(): React.ReactElement {
             </div>
           </form>
         </div>
+      )}
+
+      {/* Interactive Agent Resume Terminal Modal */}
+      {resumeTarget && (
+        <AgentResumeModal
+          nodeName={resumeTarget.nodeName}
+          harness={resumeTarget.harness}
+          cliSessionId={resumeTarget.cliSessionId}
+          workingDir={graph.workingDir}
+          onClose={() => setResumeTarget(null)}
+        />
       )}
 
       {/* Lightweight YAML Editor Modal */}

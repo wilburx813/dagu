@@ -39,6 +39,7 @@ export interface NodeSpec {
   model?: string;
   effort?: string;
   sandbox?: string;
+  sessionId?: string;
   prompt?: string;
   contexts?: string[];
   isolateContext?: boolean;
@@ -96,6 +97,7 @@ export interface NodeRunState {
   status: RunStatus;
   iterations: number;
   cliSessionId?: string;
+  liveOutput?: string;
   latestOutput?: string;
   latestLog?: string;
   latestError?: string;
@@ -180,6 +182,14 @@ export interface LocalFSListResponse {
   dir: string;
   parent: string;
   entries: LocalFSEntry[];
+}
+
+export interface LocalCLISessionSummary {
+  id: string;
+  harness: 'codex' | 'agy' | string;
+  title: string;
+  cwd?: string;
+  updatedAt: string;
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -421,6 +431,37 @@ export async function listLocalFS(dir?: string): Promise<LocalFSListResponse> {
   const apiURL = resolveApiURL();
   const qs = dir ? `?dir=${encodeURIComponent(dir)}` : '';
   return fetchJSON(`${apiURL}/sessionflow/fs-list${qs}`);
+}
+
+export function useLocalCLISessions(harness?: string) {
+  const config = useConfig();
+  const apiURL = resolveApiURL(config?.apiURL);
+  const h = harness || 'codex';
+  return useSWR<{ sessions: LocalCLISessionSummary[] }>(
+    ['sessionflow-cli-sessions', apiURL, h],
+    () =>
+      fetchJSON<{ sessions: LocalCLISessionSummary[] }>(
+        `${apiURL}/sessionflow/cli-sessions?harness=${encodeURIComponent(h)}`
+      ),
+    { revalidateOnFocus: true }
+  );
+}
+
+export function buildResumeShellCommand(
+  harness: string | undefined,
+  cliSessionId: string,
+  workingDir?: string
+): string {
+  const h = (harness || 'codex').toLowerCase();
+  const cmd =
+    h === 'agy'
+      ? `agy --dangerously-skip-permissions -r '${cliSessionId}'`
+      : `codex resume -s danger-full-access '${cliSessionId}'`;
+  if (workingDir?.trim()) {
+    const escapedDir = workingDir.trim().replace(/'/g, `'\\''`);
+    return `cd '${escapedDir}' && ${cmd}`;
+  }
+  return cmd;
 }
 
 export async function startSessionFlowRun(

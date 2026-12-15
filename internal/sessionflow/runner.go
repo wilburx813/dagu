@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -39,6 +40,13 @@ type AgentExecRequest struct {
 	PrevSessionID string
 	Prompt        string
 	WorkDir       string
+	OnProgress    func(cliSessionID, liveOutput string)
+}
+
+type nodeProgressMsg struct {
+	nodeID       string
+	cliSessionID string
+	liveOutput   string
 }
 
 type pendingActivation struct {
@@ -355,6 +363,7 @@ func (e *Engine) runCoordinator(
 	}()
 
 	doneC := make(chan nodeDoneMsg, 32)
+	progressC := make(chan nodeProgressMsg, 128)
 	running := make(map[string]bool)
 	waiting := make(map[string]bool)
 	for _, wid := range state.WaitingNodes {
@@ -437,6 +446,7 @@ func (e *Engine) runCoordinator(
 				ns := state.NodeStates[nodeID]
 				ns.Status = RunStatusRunning
 				ns.LatestError = ""
+				ns.LiveOutput = ""
 				ns.PendingFrom = slices.Clone(act.triggeredBy)
 
 				workDir := strings.TrimSpace(graph.WorkingDir)
@@ -444,6 +454,10 @@ func (e *Engine) runCoordinator(
 					workDir = e.defaultCwd
 				}
 				prevSID := ns.CLISessionID
+				if prevSID == "" && strings.TrimSpace(node.SessionID) != "" {
+					prevSID = strings.TrimSpace(node.SessionID)
+					ns.CLISessionID = prevSID
+				}
 				round := ns.Iterations + 1
 				contextNotesText := buildAttachedContextNotes(graph, node)
 				handoffText := buildHandoffContext(graph, state, node, act.triggeredBy)
@@ -475,6 +489,16 @@ func (e *Engine) runCoordinator(
 						PrevSessionID: pSID,
 						Prompt:        prompt,
 						WorkDir:       wd,
+						OnProgress: func(sid, liveOut string) {
+							select {
+							case progressC <- nodeProgressMsg{
+								nodeID:       n.ID,
+								cliSessionID: sid,
+								liveOutput:   liveOut,
+							}:
+							default:
+							}
+						},
 					})
 					doneC <- nodeDoneMsg{
 						nodeID:       n.ID,
@@ -514,6 +538,27 @@ func (e *Engine) runCoordinator(
 		case <-ctx.Done():
 			return
 
+		case pMsg := <-progressC:
+			if !running[pMsg.nodeID] {
+				continue
+			}
+			ns := state.NodeStates[pMsg.nodeID]
+			if ns == nil {
+				continue
+			}
+			changed := false
+			if pMsg.cliSessionID != "" && ns.CLISessionID != pMsg.cliSessionID {
+				ns.CLISessionID = pMsg.cliSessionID
+				changed = true
+			}
+			if pMsg.liveOutput != "" && ns.LiveOutput != pMsg.liveOutput {
+				ns.LiveOutput = pMsg.liveOutput
+				changed = true
+			}
+			if changed {
+				syncSlicesAndPersist()
+			}
+
 		case msg := <-doneC:
 			delete(running, msg.nodeID)
 			graph, _, gErr := e.LoadSession(sessionID)
@@ -526,6 +571,7 @@ func (e *Engine) runCoordinator(
 			}
 			nodeSpec, _ := findNode(graph, msg.nodeID)
 			ns := state.NodeStates[msg.nodeID]
+			ns.LiveOutput = ""
 			ns.Iterations++
 			if msg.cliSessionID != "" {
 				ns.CLISessionID = msg.cliSessionID
@@ -1169,14 +1215,13 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 	)
 	switch harnessName {
 	case "codex":
-		sbMode := strings.TrimSpace(req.Sandbox)
-		if sbMode == "" {
-			sbMode = "workspace-write"
-		}
-		args = append(args, "exec", "--sandbox", sbMode)
+		// Open full local permissions (--dangerously-bypass-approvals-and-sandbox)
+		// so Codex can freely access GitLab/network, worktrees, reference repos, and SSH nodes.
+		args = append(args, "exec")
 		if req.PrevSessionID != "" {
 			args = append(args, "resume")
 		}
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		if m := strings.TrimSpace(req.Model); m != "" {
 			args = append(args, "--model", m)
 		}
@@ -1191,10 +1236,9 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		stdin = req.Prompt
 
 	case "agy":
-		if req.Sandbox != "full" {
-			args = append(args, "--sandbox")
-		}
-		args = append(args, "--disable-slash-commands", "--output-format", "stream-json")
+		// Open full local permissions (--dangerously-skip-permissions without --sandbox
+		// and without --disable-slash-commands so local skills, SSH, and git push work unrestricted).
+		args = append(args, "--dangerously-skip-permissions", "--output-format", "stream-json")
 		if m := strings.TrimSpace(req.Model); m != "" {
 			args = append(args, "--model", m)
 		}
@@ -1221,15 +1265,22 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
+	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
-	runErr := cmd.Run()
-	sid, reply := parseAgentJSONStream(harnessName, stdoutBuf.String())
+	stdoutPipe, pipeErr := cmd.StdoutPipe()
+	if pipeErr != nil {
+		return "", "", "", pipeErr
+	}
+	if startErr := cmd.Start(); startErr != nil {
+		return "", "", "", startErr
+	}
 
-	// If resuming an expired session failed, retry once cleanly as a fresh session.
-	if runErr != nil && req.PrevSessionID != "" && ctx.Err() == nil {
+	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, req.OnProgress)
+	runErr := cmd.Wait()
+
+	// If resuming an expired/non-existent session failed before producing a reply, retry once as a fresh session.
+	if runErr != nil && req.PrevSessionID != "" && reply == "" && ctx.Err() == nil {
 		freshReq := req
 		freshReq.PrevSessionID = ""
 		return (defaultCLIExecutor{}).RunAgent(ctx, freshReq)
@@ -1237,7 +1288,7 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 	if runErr != nil {
 		errDetail := strings.TrimSpace(stderrBuf.String())
 		if errDetail == "" {
-			errDetail = strings.TrimSpace(stdoutBuf.String())
+			errDetail = strings.TrimSpace(rawStdout)
 		}
 		if len(errDetail) > 800 {
 			errDetail = errDetail[len(errDetail)-800:]
@@ -1247,37 +1298,95 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 	return reply, sid, stderrBuf.String(), nil
 }
 
-func parseAgentJSONStream(provider, raw string) (sessionID, reply string) {
-	scanner := bufio.NewScanner(strings.NewReader(raw))
+func streamAgentJSONOutput(
+	provider string,
+	r io.Reader,
+	initialSessionID string,
+	onProgress func(cliSessionID, liveOutput string),
+) (sessionID, reply, rawAll string) {
+	sessionID = initialSessionID
+	var rawBuf strings.Builder
+	var liveBuf strings.Builder
+	lastEmit := time.Time{}
+	reportedSID := initialSessionID
+
+	emit := func(force bool) {
+		if onProgress == nil {
+			return
+		}
+		sidChanged := sessionID != "" && sessionID != reportedSID
+		if !force && !sidChanged && time.Since(lastEmit) < 350*time.Millisecond {
+			return
+		}
+		reportedSID = sessionID
+		lastEmit = time.Now()
+		txt := strings.TrimSpace(liveBuf.String())
+		if len(txt) > 12000 {
+			txt = "…（前略）\n" + txt[len(txt)-12000:]
+		}
+		onProgress(sessionID, txt)
+	}
+
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		rawLine := scanner.Text()
+		rawBuf.WriteString(rawLine)
+		rawBuf.WriteByte('\n')
+		line := strings.TrimSpace(rawLine)
 		if line == "" || !strings.HasPrefix(line, "{") {
 			continue
 		}
+
+		updated := false
 		switch provider {
 		case "codex":
 			var ev struct {
 				Type     string `json:"type"`
 				ThreadID string `json:"thread_id"`
 				Item     struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
+					Type    string `json:"type"`
+					Text    string `json:"text"`
+					Command string `json:"command"`
 				} `json:"item"`
 			}
 			if json.Unmarshal([]byte(line), &ev) == nil {
 				if ev.Type == "thread.started" && ev.ThreadID != "" {
 					sessionID = ev.ThreadID
+					updated = true
 				}
-				if ev.Type == "item.completed" && ev.Item.Type == "agent_message" && strings.TrimSpace(ev.Item.Text) != "" {
-					reply = ev.Item.Text
+				if ev.Type == "item.started" && ev.Item.Type == "command_execution" && strings.TrimSpace(ev.Item.Command) != "" {
+					liveBuf.WriteString("\n$ " + strings.TrimSpace(ev.Item.Command) + "\n")
+					updated = true
+				}
+				if ev.Type == "item.completed" {
+					switch ev.Item.Type {
+					case "reasoning":
+						if t := strings.TrimSpace(ev.Item.Text); t != "" {
+							liveBuf.WriteString("\n[思考] " + t + "\n")
+							updated = true
+						}
+					case "agent_message":
+						if t := strings.TrimSpace(ev.Item.Text); t != "" {
+							reply = ev.Item.Text
+							liveBuf.WriteString("\n" + t + "\n")
+							updated = true
+						}
+					}
 				}
 			}
+
 		case "agy":
 			var ev struct {
 				Event          string `json:"event"`
 				ConversationID string `json:"conversation_id"`
-				Result         struct {
+				StepUpdate     struct {
+					ConversationID string `json:"conversation_id"`
+					State          string `json:"state"`
+					StepType       string `json:"step_type"`
+					TextDelta      string `json:"text_delta"`
+				} `json:"step_update"`
+				Result struct {
 					ConversationID string `json:"conversation_id"`
 					Response       string `json:"response"`
 				} `json:"result"`
@@ -1285,10 +1394,28 @@ func parseAgentJSONStream(provider, raw string) (sessionID, reply string) {
 			if json.Unmarshal([]byte(line), &ev) == nil {
 				if ev.ConversationID != "" {
 					sessionID = ev.ConversationID
+					updated = true
+				}
+				if ev.Event == "step_update" {
+					if ev.StepUpdate.ConversationID != "" {
+						sessionID = ev.StepUpdate.ConversationID
+						updated = true
+					}
+					if ev.StepUpdate.TextDelta != "" {
+						liveBuf.WriteString(ev.StepUpdate.TextDelta)
+						updated = true
+					} else if ev.StepUpdate.State == "ACTIVE" &&
+						ev.StepUpdate.StepType != "" &&
+						ev.StepUpdate.StepType != "agent_response" &&
+						ev.StepUpdate.StepType != "user_input" {
+						liveBuf.WriteString("\n[执行步骤: " + ev.StepUpdate.StepType + "]\n")
+						updated = true
+					}
 				}
 				if ev.Event == "result" {
 					if ev.Result.ConversationID != "" {
 						sessionID = ev.Result.ConversationID
+						updated = true
 					}
 					if strings.TrimSpace(ev.Result.Response) != "" {
 						reply = ev.Result.Response
@@ -1296,11 +1423,21 @@ func parseAgentJSONStream(provider, raw string) (sessionID, reply string) {
 				}
 			}
 		}
+
+		if updated {
+			emit(false)
+		}
 	}
-	if reply == "" && !strings.HasPrefix(strings.TrimSpace(raw), "{") {
-		reply = strings.TrimSpace(raw)
+
+	rawAll = rawBuf.String()
+	if reply == "" && !strings.HasPrefix(strings.TrimSpace(rawAll), "{") {
+		reply = strings.TrimSpace(rawAll)
 	}
-	return sessionID, reply
+	if reply == "" && provider == "agy" {
+		reply = strings.TrimSpace(liveBuf.String())
+	}
+	emit(true)
+	return sessionID, reply, rawAll
 }
 
 func extendedPath() string {

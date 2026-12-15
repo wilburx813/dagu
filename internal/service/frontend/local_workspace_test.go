@@ -11,15 +11,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSeedInitialSessionIfEmpty(t *testing.T) {
+func TestCleanInitialSessionFlowDirs(t *testing.T) {
 	dir := t.TempDir()
 	eng, err := sessionflow.NewEngine(dir+"/sessions", dir+"/runs", dir, nil)
 	require.NoError(t, err)
 
-	seedInitialSessionIfEmpty(eng, dir+"/sessions", dir)
-	list, err := eng.ListSessions()
+	sessions, err := eng.ListSessions()
 	require.NoError(t, err)
-	require.Len(t, list, 1)
-	assert.Equal(t, "example-loop-flow", list[0].ID)
-	assert.Equal(t, 2, list[0].LoopCount)
+	assert.Empty(t, sessions)
+
+	templates, err := eng.ListTemplates()
+	require.NoError(t, err)
+	assert.Empty(t, templates)
+
+	presets, err := eng.ListNodePresets()
+	require.NoError(t, err)
+	assert.Empty(t, presets)
 }

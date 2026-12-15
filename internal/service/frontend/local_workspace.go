@@ -59,8 +59,6 @@ func (srv *Server) setupLocalWorkspaceRoutes(ctx context.Context, r *chi.Mux, ap
 
 	eng, err := sessionflow.NewEngine(sessionsDir, runsDir, defaultCwd, nil)
 	if err == nil {
-		eng.EnsureDefaultLibrary()
-		seedInitialSessionIfEmpty(eng, sessionsDir, defaultCwd)
 		eng.StartFileWatcher(ctx)
 		r.Route(path.Join(apiV1BasePath, "sessionflow"), func(sr chi.Router) {
 			eng.MountRoutes(sr)
@@ -78,81 +76,6 @@ func resolveDefaultWorkspaceDir() string {
 		return home
 	}
 	return os.TempDir()
-}
-
-func seedInitialSessionIfEmpty(eng *sessionflow.Engine, sessionsDir, defaultCwd string) {
-	entries, err := os.ReadDir(sessionsDir)
-	if err != nil {
-		return
-	}
-	for _, ent := range entries {
-		if !ent.IsDir() && (strings.HasSuffix(ent.Name(), ".yaml") || strings.HasSuffix(ent.Name(), ".yml")) {
-			return
-		}
-	}
-	_, _, _ = eng.SaveSessionGraph("example-loop-flow", sessionflow.SessionGraph{
-		ID:         "example-loop-flow",
-		Title:      "示例：双路分析 + 多分支循环拍板",
-		WorkingDir: defaultCwd,
-		Nodes: []sessionflow.NodeSpec{
-			{
-				ID:      "codex_plan",
-				Name:    "方案设计",
-				Kind:    sessionflow.NodeKindAgent,
-				Harness: "codex",
-				Effort:  "high",
-				Prompt:  "给出核心架构与执行方案。",
-				X:       100,
-				Y:       100,
-			},
-			{
-				ID:      "agy_review",
-				Name:    "独立挑刺",
-				Kind:    sessionflow.NodeKindAgent,
-				Harness: "agy",
-				Effort:  "high",
-				Prompt:  "审视潜在风险、边界条件与更优解法。",
-				X:       100,
-				Y:       280,
-			},
-			{
-				ID:      "summary",
-				Name:    "方案汇总",
-				Kind:    sessionflow.NodeKindAgent,
-				Harness: "codex",
-				Effort:  "medium",
-				Prompt:  "综合上游两份分析，收敛出一份清晰可执行的方案。",
-				X:       430,
-				Y:       190,
-			},
-			{
-				ID:     "human_gate",
-				Name:   "人类拍板",
-				Kind:   sessionflow.NodeKindHuman,
-				Prompt: "确认进入实现，或带着修改意见跳回任意上游节点循环迭代。",
-				X:      750,
-				Y:      190,
-			},
-			{
-				ID:      "implement",
-				Name:    "落地执行",
-				Kind:    sessionflow.NodeKindAgent,
-				Harness: "codex",
-				Effort:  "xhigh",
-				Prompt:  "按照拍板方案与人类补充意见完成实现与验证。",
-				X:       1070,
-				Y:       190,
-			},
-		},
-		Edges: []sessionflow.EdgeSpec{
-			{From: "codex_plan", To: "summary"},
-			{From: "agy_review", To: "summary"},
-			{From: "summary", To: "human_gate"},
-			{From: "human_gate", To: "implement", Label: "确认通过"},
-			{From: "human_gate", To: "codex_plan", Label: "打回重做方案", Loop: true, MaxLoops: 5},
-			{From: "human_gate", To: "summary", Label: "打回重新汇总", Loop: true, MaxLoops: 5},
-		},
-	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

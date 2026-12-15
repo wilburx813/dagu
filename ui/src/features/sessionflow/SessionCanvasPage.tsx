@@ -159,8 +159,19 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
 
-  // Node Presets shelf & pointer-drag state
-  const [presetsOpen, setPresetsOpen] = useState(true);
+  // Node Presets shelf & pointer-drag state (collapsed when empty so canvas stays clean)
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const presetsAutoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !presetsAutoOpenedRef.current &&
+      (presetsData?.presets?.length ?? 0) > 0
+    ) {
+      presetsAutoOpenedRef.current = true;
+      setPresetsOpen(true);
+      setPan((p) => (p.x < 120 ? { ...p, x: 245 } : p));
+    }
+  }, [presetsData?.presets?.length]);
   const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<
     string | null
   >(null);
@@ -180,9 +191,9 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [savingTpl, setSavingTpl] = useState(false);
   const [creatingFromTpl, setCreatingFromTpl] = useState(false);
 
-  // Canvas pan & zoom (offset X by 245 so default left preset shelf doesn't cover entry nodes)
+  // Canvas pan & zoom
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [pan, setPan] = useState({ x: 245, y: 24 });
+  const [pan, setPan] = useState({ x: 40, y: 24 });
   const [zoom, setZoom] = useState(1);
   const panDragRef = useRef<{
     startX: number;

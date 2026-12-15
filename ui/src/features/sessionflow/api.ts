@@ -192,6 +192,15 @@ export interface LocalCLISessionSummary {
   updatedAt: string;
 }
 
+export interface TranscriptEntry {
+  index: number;
+  timestamp?: string;
+  kind: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'thought' | string;
+  title?: string;
+  text?: string;
+  tools?: string[];
+}
+
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -444,6 +453,29 @@ export function useLocalCLISessions(harness?: string) {
         `${apiURL}/sessionflow/cli-sessions?harness=${encodeURIComponent(h)}`
       ),
     { revalidateOnFocus: true }
+  );
+}
+
+export function useCLITranscript(
+  harness: string | undefined,
+  sessionId: string | undefined,
+  enabled: boolean
+) {
+  const config = useConfig();
+  const apiURL = resolveApiURL(config?.apiURL);
+  const h = harness || 'codex';
+  return useSWR<{ entries: TranscriptEntry[]; filePath: string }>(
+    enabled && sessionId
+      ? ['sessionflow-cli-transcript', apiURL, h, sessionId]
+      : null,
+    () =>
+      fetchJSON<{ entries: TranscriptEntry[]; filePath: string }>(
+        `${apiURL}/sessionflow/transcript?harness=${encodeURIComponent(h)}&sessionId=${encodeURIComponent(sessionId!)}`
+      ),
+    {
+      refreshInterval: 1200,
+      revalidateOnFocus: true,
+    }
   );
 }
 

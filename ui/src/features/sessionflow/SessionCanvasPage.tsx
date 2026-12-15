@@ -176,6 +176,7 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
   const [resumeTarget, setResumeTarget] = useState<{
+    nodeId: string;
     nodeName: string;
     harness: string;
     cliSessionId: string;
@@ -2159,6 +2160,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                           onClick={(e) => {
                             e.stopPropagation();
                             setResumeTarget({
+                              nodeId: node.id,
                               nodeName: node.name,
                               harness: node.harness || 'codex',
                               cliSessionId: effectiveSid,
@@ -2519,6 +2521,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                                 size="sm"
                                 onClick={() =>
                                   setResumeTarget({
+                                    nodeId: selectedNode.id,
                                     nodeName: selectedNode.name,
                                     harness: selectedNode.harness || 'codex',
                                     cliSessionId: activeSid,
@@ -3405,6 +3408,9 @@ export default function SessionCanvasPage(): React.ReactElement {
           harness={resumeTarget.harness}
           cliSessionId={resumeTarget.cliSessionId}
           workingDir={graph.workingDir}
+          isRunning={
+            runState?.nodeStates?.[resumeTarget.nodeId]?.status === 'running'
+          }
           onClose={() => setResumeTarget(null)}
         />
       )}

@@ -410,6 +410,7 @@ func (e *Engine) MountRoutes(r chi.Router) {
 	r.Get("/events", e.handleSSE)
 	r.Get("/fs-list", e.handleListLocalFS)
 	r.Get("/cli-sessions", e.handleListCLISessions)
+	r.Get("/transcript", e.handleGetCLITranscript)
 	r.Get("/pty", e.handleAgentResumePTY)
 
 	r.Get("/presets/nodes", e.handleListNodePresets)

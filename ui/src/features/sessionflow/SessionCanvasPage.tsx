@@ -2175,45 +2175,6 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
 
                     <div className="flex items-center gap-1">
-                      {!isTemplateMode && !isHuman && !isNodeRunning && (
-                        <button
-                          type="button"
-                          title="独立运行此节点一轮（不读取其他节点输出，不触发下游连线，不影响当前正在运行或等待的其他节点）"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleRunSingleNode(node.id);
-                          }}
-                          className="inline-flex items-center gap-0.5 rounded border border-border bg-muted/80 px-1.5 py-0.2 text-[10px] font-semibold text-foreground transition-colors hover:bg-primary/15 hover:text-primary"
-                        >
-                          <Play size={9} />
-                          独立跑
-                        </button>
-                      )}
-                      {canOpenTerminal && (
-                        <button
-                          type="button"
-                          title={`直接进入该 ${kindBadge} 节点的实时交互终端（也可双击节点卡片直接进入）`}
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setResumeTarget({
-                              nodeId: node.id,
-                              nodeName: node.name,
-                              harness: node.harness || 'codex',
-                            });
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-0.5 rounded border px-1.5 py-0.2 text-[10px] font-semibold transition-colors',
-                            isNodeRunning
-                              ? 'border-blue-500/60 bg-blue-500/15 text-blue-700 hover:bg-blue-500/25 dark:text-blue-300'
-                              : 'border-border bg-muted/80 text-foreground hover:bg-primary/15 hover:text-primary'
-                          )}
-                        >
-                          <SquareTerminal size={10} />
-                          终端
-                        </button>
-                      )}
                       {ns && ns.iterations > 0 && (
                         <span className="rounded bg-muted px-1 text-[10px] font-medium text-muted-foreground">
                           #{ns.iterations}

@@ -22,14 +22,34 @@ const (
 )
 
 // SessionGraph is the clean, human- and agent-friendly YAML representation of a
-// cyclic/branching multi-agent workflow stored in ~/.dagu/sessions/<id>.yaml.
+// cyclic/branching multi-agent workflow stored in ~/.dagu/sessions/<id>.yaml
+// (and reusable as a Session Template in ~/.dagu/templates/<id>.yaml).
 type SessionGraph struct {
-	ID         string     `yaml:"id,omitempty" json:"id"`
-	Title      string     `yaml:"title" json:"title"`
-	WorkingDir string     `yaml:"working_dir,omitempty" json:"workingDir,omitempty"`
-	MaxSteps   int        `yaml:"max_steps,omitempty" json:"maxSteps,omitempty"`
-	Nodes      []NodeSpec `yaml:"nodes" json:"nodes"`
-	Edges      []EdgeSpec `yaml:"edges" json:"edges"`
+	ID          string     `yaml:"id,omitempty" json:"id"`
+	Title       string     `yaml:"title" json:"title"`
+	Description string     `yaml:"description,omitempty" json:"description,omitempty"`
+	WorkingDir  string     `yaml:"working_dir,omitempty" json:"workingDir,omitempty"`
+	MaxSteps    int        `yaml:"max_steps,omitempty" json:"maxSteps,omitempty"`
+	Nodes       []NodeSpec `yaml:"nodes" json:"nodes"`
+	Edges       []EdgeSpec `yaml:"edges" json:"edges"`
+}
+
+// NodePreset is a reusable node definition stored in ~/.dagu/presets/nodes.yaml
+// that can be dragged or clicked directly into any Session or Template canvas.
+type NodePreset struct {
+	ID             string   `yaml:"id" json:"id"`
+	Name           string   `yaml:"name" json:"name"`
+	Description    string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Kind           NodeKind `yaml:"kind" json:"kind"`
+	Harness        string   `yaml:"harness,omitempty" json:"harness,omitempty"`
+	Model          string   `yaml:"model,omitempty" json:"model,omitempty"`
+	Effort         string   `yaml:"effort,omitempty" json:"effort,omitempty"`
+	Prompt         string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	IsolateContext bool     `yaml:"isolate_context,omitempty" json:"isolateContext,omitempty"`
+}
+
+type NodePresetsFile struct {
+	Presets []NodePreset `yaml:"presets" json:"presets"`
 }
 
 type NodeSpec struct {

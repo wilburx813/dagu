@@ -24,6 +24,7 @@ var safeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
 type SessionSummary struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
+	Description  string    `json:"description,omitempty"`
 	WorkingDir   string    `json:"workingDir,omitempty"`
 	NodeCount    int       `json:"nodeCount"`
 	EdgeCount    int       `json:"edgeCount"`
@@ -99,6 +100,7 @@ func (e *Engine) ListSessions() ([]SessionSummary, error) {
 		out = append(out, SessionSummary{
 			ID:           id,
 			Title:        g.Title,
+			Description:  g.Description,
 			WorkingDir:   g.WorkingDir,
 			NodeCount:    len(g.Nodes),
 			EdgeCount:    len(g.Edges),
@@ -200,11 +202,8 @@ func (e *Engine) SaveSessionYAML(rawID, yamlText string) (*SessionGraph, string,
 	return e.SaveSessionGraph(id, g)
 }
 
-func (e *Engine) CreateSession(title, workingDir string) (*SessionGraph, string, error) {
+func (e *Engine) CreateSession(title, workingDir, templateID string) (*SessionGraph, string, error) {
 	title = strings.TrimSpace(title)
-	if title == "" {
-		title = "新任务 " + time.Now().Format("01-02 15:04")
-	}
 	workDir := strings.TrimSpace(workingDir)
 	if workDir == "" {
 		workDir = e.defaultCwd
@@ -215,6 +214,30 @@ func (e *Engine) CreateSession(title, workingDir string) (*SessionGraph, string,
 			break
 		}
 		id = fmt.Sprintf("session-%s-%d", time.Now().Format("20060102-150405"), k)
+	}
+
+	if strings.TrimSpace(templateID) != "" {
+		tpl, _, err := e.LoadTemplate(templateID)
+		if err != nil {
+			return nil, "", fmt.Errorf("读取模板 %q 失败: %w", templateID, err)
+		}
+		if title == "" {
+			title = tpl.Title + " " + time.Now().Format("01-02 15:04")
+		}
+		cloned := SessionGraph{
+			ID:          id,
+			Title:       title,
+			Description: tpl.Description,
+			WorkingDir:  workDir,
+			MaxSteps:    tpl.MaxSteps,
+			Nodes:       slices.Clone(tpl.Nodes),
+			Edges:       slices.Clone(tpl.Edges),
+		}
+		return e.SaveSessionGraph(id, cloned)
+	}
+
+	if title == "" {
+		title = "新任务 " + time.Now().Format("01-02 15:04")
 	}
 
 	starter := SessionGraph{
@@ -301,13 +324,48 @@ func (e *Engine) saveRunState(st *RunState) error {
 	return os.Rename(tmp, p)
 }
 
-// StartFileWatcher polls ~/.dagu/sessions every 1.2s to broadcast external YAML
-// edits made by local CLI agents (Codex / AGY) to all connected browser tabs.
+// StartFileWatcher polls ~/.dagu/sessions, ~/.dagu/templates, and ~/.dagu/presets/nodes.yaml
+// every 1.2s to broadcast external YAML edits made by local CLI agents to browser tabs.
 func (e *Engine) StartFileWatcher(ctx context.Context) {
+	scanDir := func(dir string, prev map[string]int64) (map[string]int64, bool, string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return prev, false, ""
+		}
+		curr := make(map[string]int64, len(entries))
+		changedID := ""
+		changed := false
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			n := ent.Name()
+			if !strings.HasSuffix(n, ".yaml") && !strings.HasSuffix(n, ".yml") {
+				continue
+			}
+			info, err := ent.Info()
+			if err != nil {
+				continue
+			}
+			mt := info.ModTime().UnixNano()
+			curr[n] = mt
+			if old, ok := prev[n]; !ok || old != mt {
+				changed = true
+				changedID = strings.TrimSuffix(strings.TrimSuffix(n, ".yaml"), ".yml")
+			}
+		}
+		if len(curr) != len(prev) {
+			changed = true
+		}
+		return curr, changed, changedID
+	}
+
 	go func() {
 		ticker := time.NewTicker(1200 * time.Millisecond)
 		defer ticker.Stop()
-		prev := make(map[string]int64)
+		prevSessions := make(map[string]int64)
+		prevTemplates := make(map[string]int64)
+		var prevPresetsMtime int64
 		initialized := false
 
 		for {
@@ -315,38 +373,28 @@ func (e *Engine) StartFileWatcher(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				entries, err := os.ReadDir(e.sessionsDir)
-				if err != nil {
-					continue
+				var sChanged, tChanged bool
+				var sID, tID string
+				prevSessions, sChanged, sID = scanDir(e.sessionsDir, prevSessions)
+				prevTemplates, tChanged, tID = scanDir(e.templatesDir, prevTemplates)
+
+				var curPresetsMtime int64
+				if info, err := os.Stat(e.presetsFile); err == nil {
+					curPresetsMtime = info.ModTime().UnixNano()
 				}
-				curr := make(map[string]int64, len(entries))
-				changedID := ""
-				changed := false
-				for _, ent := range entries {
-					if ent.IsDir() {
-						continue
+				pChanged := curPresetsMtime != prevPresetsMtime
+				prevPresetsMtime = curPresetsMtime
+
+				if initialized {
+					if sChanged {
+						e.broadcast(SSEEvent{Type: "sessions_updated", SessionID: sID})
 					}
-					n := ent.Name()
-					if !strings.HasSuffix(n, ".yaml") && !strings.HasSuffix(n, ".yml") {
-						continue
+					if tChanged {
+						e.broadcast(SSEEvent{Type: "templates_updated", SessionID: tID})
 					}
-					info, err := ent.Info()
-					if err != nil {
-						continue
+					if pChanged {
+						e.broadcast(SSEEvent{Type: "presets_updated"})
 					}
-					mt := info.ModTime().UnixNano()
-					curr[n] = mt
-					if old, ok := prev[n]; !ok || old != mt {
-						changed = true
-						changedID = strings.TrimSuffix(strings.TrimSuffix(n, ".yaml"), ".yml")
-					}
-				}
-				if len(curr) != len(prev) {
-					changed = true
-				}
-				prev = curr
-				if initialized && changed {
-					e.broadcast(SSEEvent{Type: "sessions_updated", SessionID: changedID})
 				}
 				initialized = true
 			}
@@ -359,6 +407,19 @@ func (e *Engine) MountRoutes(r chi.Router) {
 	r.Get("/sessions", e.handleListSessions)
 	r.Post("/sessions", e.handleCreateSession)
 	r.Get("/events", e.handleSSE)
+
+	r.Get("/presets/nodes", e.handleListNodePresets)
+	r.Post("/presets/nodes", e.handleUpsertNodePreset)
+	r.Delete("/presets/nodes/{presetId}", e.handleDeleteNodePreset)
+
+	r.Get("/templates", e.handleListTemplates)
+	r.Post("/templates", e.handleCreateTemplate)
+	r.Route("/templates/{id}", func(r chi.Router) {
+		r.Get("/", e.handleGetTemplate)
+		r.Put("/", e.handlePutTemplate)
+		r.Delete("/", e.handleDeleteTemplate)
+	})
+
 	r.Route("/sessions/{id}", func(r chi.Router) {
 		r.Get("/", e.handleGetSession)
 		r.Put("/", e.handlePutSession)
@@ -396,9 +457,10 @@ func (e *Engine) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title      string `json:"title"`
 		WorkingDir string `json:"workingDir"`
+		TemplateID string `json:"templateId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	g, yml, err := e.CreateSession(body.Title, body.WorkingDir)
+	g, yml, err := e.CreateSession(body.Title, body.WorkingDir, body.TemplateID)
 	if err != nil {
 		writeHTTPErr(w, http.StatusBadRequest, err)
 		return

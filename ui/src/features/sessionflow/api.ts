@@ -15,7 +15,7 @@ export function resolveApiURL(fromHook?: string): string {
   return '/api/v1';
 }
 
-export type NodeKind = 'agent' | 'human' | 'shell';
+export type NodeKind = 'agent' | 'human';
 export type RunStatus =
   | 'idle'
   | 'running'
@@ -38,6 +38,18 @@ export interface NodeSpec {
   y?: number;
 }
 
+export interface NodePreset {
+  id: string;
+  name: string;
+  description?: string;
+  kind: NodeKind;
+  harness?: 'codex' | 'agy' | string;
+  model?: string;
+  effort?: string;
+  prompt?: string;
+  isolateContext?: boolean;
+}
+
 export interface EdgeSpec {
   id?: string;
   from: string;
@@ -51,6 +63,7 @@ export interface EdgeSpec {
 export interface SessionGraph {
   id: string;
   title: string;
+  description?: string;
   workingDir?: string;
   maxSteps?: number;
   nodes: NodeSpec[];
@@ -99,6 +112,7 @@ export interface RunState {
 export interface SessionSummary {
   id: string;
   title: string;
+  description?: string;
   workingDir?: string;
   nodeCount: number;
   edgeCount: number;
@@ -119,6 +133,32 @@ export interface SessionDetailResponse {
   yaml: string;
   runState?: RunState | null;
   filePath: string;
+}
+
+export interface TemplateSummary {
+  id: string;
+  title: string;
+  description?: string;
+  nodeCount: number;
+  edgeCount: number;
+  loopCount: number;
+  updatedAt: string;
+}
+
+export interface TemplateListResponse {
+  templates: TemplateSummary[];
+  templatesDir: string;
+}
+
+export interface TemplateDetailResponse {
+  graph: SessionGraph;
+  yaml: string;
+  filePath: string;
+}
+
+export interface NodePresetListResponse {
+  presets: NodePreset[];
+  presetsFile: string;
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -163,7 +203,44 @@ export function useSessionFlowDetail(sessionId: string | undefined) {
   );
 }
 
-export function useSessionFlowSSE(activeSessionId?: string) {
+export function useSessionTemplates() {
+  const config = useConfig();
+  const apiURL = resolveApiURL(config?.apiURL);
+  return useSWR<TemplateListResponse>(
+    ['sessionflow-templates', apiURL],
+    () => fetchJSON<TemplateListResponse>(`${apiURL}/sessionflow/templates`),
+    { revalidateOnFocus: true }
+  );
+}
+
+export function useSessionTemplateDetail(templateId: string | undefined) {
+  const config = useConfig();
+  const apiURL = resolveApiURL(config?.apiURL);
+  return useSWR<TemplateDetailResponse>(
+    templateId ? ['sessionflow-template-detail', apiURL, templateId] : null,
+    () =>
+      fetchJSON<TemplateDetailResponse>(
+        `${apiURL}/sessionflow/templates/${encodeURIComponent(templateId!)}`
+      ),
+    { revalidateOnFocus: true }
+  );
+}
+
+export function useNodePresets() {
+  const config = useConfig();
+  const apiURL = resolveApiURL(config?.apiURL);
+  return useSWR<NodePresetListResponse>(
+    ['sessionflow-node-presets', apiURL],
+    () =>
+      fetchJSON<NodePresetListResponse>(`${apiURL}/sessionflow/presets/nodes`),
+    { revalidateOnFocus: true }
+  );
+}
+
+export function useSessionFlowSSE(
+  activeId?: string,
+  mode: 'session' | 'template' = 'session'
+) {
   const config = useConfig();
   const apiURL = resolveApiURL(config?.apiURL);
   const { mutate } = useSWRConfig();
@@ -176,24 +253,41 @@ export function useSessionFlowSSE(activeSessionId?: string) {
           type?: string;
           sessionId?: string;
         };
+        if (payload.type === 'presets_updated') {
+          void mutate(['sessionflow-node-presets', apiURL]);
+          return;
+        }
+        if (payload.type === 'templates_updated') {
+          void mutate(['sessionflow-templates', apiURL]);
+          if (
+            mode === 'template' &&
+            activeId &&
+            (!payload.sessionId || payload.sessionId === activeId)
+          ) {
+            void mutate(['sessionflow-template-detail', apiURL, activeId]);
+          }
+          return;
+        }
         void mutate(['sessionflow-list', apiURL]);
         if (
-          activeSessionId &&
-          (!payload.sessionId || payload.sessionId === activeSessionId)
+          mode === 'session' &&
+          activeId &&
+          (!payload.sessionId || payload.sessionId === activeId)
         ) {
-          void mutate(['sessionflow-detail', apiURL, activeSessionId]);
+          void mutate(['sessionflow-detail', apiURL, activeId]);
         }
       } catch {
         // Ignore malformed ping
       }
     };
     return () => es.close();
-  }, [apiURL, activeSessionId, mutate]);
+  }, [apiURL, activeId, mode, mutate]);
 }
 
 export async function createSessionFlow(req: {
   title?: string;
   workingDir?: string;
+  templateId?: string;
 }): Promise<{ graph: SessionGraph; yaml: string }> {
   const apiURL = resolveApiURL();
   return fetchJSON(`${apiURL}/sessionflow/sessions`, {
@@ -229,6 +323,77 @@ export async function deleteSessionFlow(id: string): Promise<void> {
   await fetchJSON(`${apiURL}/sessionflow/sessions/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+}
+
+export async function createSessionTemplate(req: {
+  id?: string;
+  title?: string;
+  description?: string;
+  sourceSessionId?: string;
+  graph?: SessionGraph;
+}): Promise<TemplateDetailResponse> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(`${apiURL}/sessionflow/templates`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+}
+
+export async function saveSessionTemplateGraph(
+  id: string,
+  graph: SessionGraph
+): Promise<TemplateDetailResponse> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(
+    `${apiURL}/sessionflow/templates/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ graph }),
+    }
+  );
+}
+
+export async function saveSessionTemplateYAML(
+  id: string,
+  yaml: string
+): Promise<TemplateDetailResponse> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(
+    `${apiURL}/sessionflow/templates/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ yaml }),
+    }
+  );
+}
+
+export async function deleteSessionTemplate(id: string): Promise<void> {
+  const apiURL = resolveApiURL();
+  await fetchJSON(`${apiURL}/sessionflow/templates/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function upsertNodePreset(
+  preset: Partial<NodePreset> & { name: string; kind: NodeKind }
+): Promise<{ preset: NodePreset; presets: NodePreset[] }> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(`${apiURL}/sessionflow/presets/nodes`, {
+    method: 'POST',
+    body: JSON.stringify(preset),
+  });
+}
+
+export async function deleteNodePreset(
+  presetId: string
+): Promise<{ presets: NodePreset[] }> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(
+    `${apiURL}/sessionflow/presets/nodes/${encodeURIComponent(presetId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
 }
 
 export async function startSessionFlowRun(

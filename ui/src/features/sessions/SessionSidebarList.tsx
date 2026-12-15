@@ -4,6 +4,7 @@
 import {
   CheckCircle2,
   Circle,
+  Layers,
   Loader2,
   Plus,
   Square,
@@ -149,21 +150,38 @@ export function SessionSidebarList({
 
   return (
     <div className="space-y-1.5 px-1">
-      <button
-        type="button"
-        onClick={() => {
-          navigate('/?new=1');
-          onNavItemClick?.();
-        }}
-        title="新建任务 Session"
-        className={cn(
-          'flex w-full items-center gap-2 rounded-md border border-primary/30 bg-primary/10 text-xs font-medium text-primary transition-colors hover:bg-primary/15',
-          isOpen ? 'h-8 px-2.5' : 'h-8 w-9 justify-center px-0'
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            navigate('/?new=1');
+            onNavItemClick?.();
+          }}
+          title="新建任务 Session（可选模板）"
+          className={cn(
+            'flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 text-xs font-medium text-primary transition-colors hover:bg-primary/15',
+            isOpen ? 'h-8 flex-1 px-2.5' : 'h-8 w-9 justify-center px-0'
+          )}
+        >
+          <Plus size={15} className="shrink-0" />
+          {isOpen && <span className="truncate">新建任务</span>}
+        </button>
+
+        {isOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              navigate('/?tab=templates');
+              onNavItemClick?.();
+            }}
+            title="打开 Session 模板库"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <Layers size={13} />
+            <span>模板</span>
+          </button>
         )}
-      >
-        <Plus size={15} className="shrink-0" />
-        {isOpen && <span className="truncate">新建任务 Session</span>}
-      </button>
+      </div>
 
       {isOpen && sortedSessions.length > 0 && (
         <div className="pt-1">

@@ -189,3 +189,47 @@ func TestAutomatedAgentToAgentLoopWithMaxLoops(t *testing.T) {
 	assert.Equal(t, "检查通过", st.NodeStates["reviewer"].LatestOutput)
 	assert.Equal(t, 1, st.NodeStates["finish"].Iterations)
 }
+
+func TestNodePresetsAndSessionTemplates(t *testing.T) {
+	dir := t.TempDir()
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir+"/workspace", nil)
+	require.NoError(t, err)
+
+	eng.EnsureDefaultLibrary()
+
+	presets, err := eng.ListNodePresets()
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, len(presets), 5)
+
+	_, savedPreset, err := eng.UpsertNodePreset(NodePreset{
+		Name:    "Codex · 性能剖析",
+		Kind:    NodeKindAgent,
+		Harness: "codex",
+		Effort:  "xhigh",
+		Prompt:  "定位热点与内存带宽瓶颈。",
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, savedPreset.ID)
+
+	afterDel, err := eng.DeleteNodePreset(savedPreset.ID)
+	require.NoError(t, err)
+	assert.Len(t, afterDel, len(presets))
+
+	templates, err := eng.ListTemplates()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(templates), 3)
+
+	// Instantiate a Session from starter template "dual-review-loop"
+	sessGraph, _, err := eng.CreateSession("MUSA 算子优化", "", "dual-review-loop")
+	require.NoError(t, err)
+	assert.Equal(t, "MUSA 算子优化", sessGraph.Title)
+	assert.Equal(t, dir+"/workspace", sessGraph.WorkingDir)
+	assert.Len(t, sessGraph.Nodes, 5)
+
+	// Save that session back as a custom template
+	customTpl, _, err := eng.CreateTemplate("my-custom-tpl", "自定义对撞模板", "用于算子实验", sessGraph.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "my-custom-tpl", customTpl.ID)
+	assert.Empty(t, customTpl.WorkingDir)
+	assert.Equal(t, "用于算子实验", customTpl.Description)
+}

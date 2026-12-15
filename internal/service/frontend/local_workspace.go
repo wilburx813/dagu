@@ -59,6 +59,7 @@ func (srv *Server) setupLocalWorkspaceRoutes(ctx context.Context, r *chi.Mux, ap
 
 	eng, err := sessionflow.NewEngine(sessionsDir, runsDir, defaultCwd, nil)
 	if err == nil {
+		eng.EnsureDefaultLibrary()
 		seedInitialSessionIfEmpty(eng, sessionsDir, defaultCwd)
 		eng.StartFileWatcher(ctx)
 		r.Route(path.Join(apiV1BasePath, "sessionflow"), func(sr chi.Router) {

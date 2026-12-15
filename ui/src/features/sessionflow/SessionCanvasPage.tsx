@@ -2,11 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
+  ArrowLeft,
+  BookmarkPlus,
   Bot,
   CheckCircle2,
   Code2,
+  CopyPlus,
   FolderGit2,
+  GripVertical,
   LayoutGrid,
+  Layers,
   Loader2,
   Maximize2,
   Play,
@@ -15,7 +20,6 @@ import {
   RotateCcw,
   Send,
   Square,
-  Terminal,
   Trash2,
   UserCheck,
   X,
@@ -29,23 +33,32 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { useSimpleToast } from '@/components/ui/simple-toast';
 import { AppBarContext } from '@/contexts/AppBarContext';
 import { useLocalHarnesses } from '@/features/sessions/api';
 import { cn } from '@/lib/utils';
 import {
+  createSessionFlow,
+  createSessionTemplate,
+  deleteNodePreset,
   resetSessionFlowRun,
   saveSessionFlowGraph,
   saveSessionFlowYAML,
+  saveSessionTemplateGraph,
+  saveSessionTemplateYAML,
   startSessionFlowRun,
   stopSessionFlowRun,
   submitSessionHumanDecision,
+  upsertNodePreset,
+  useNodePresets,
   useSessionFlowDetail,
   useSessionFlowSSE,
+  useSessionTemplateDetail,
   type EdgeSpec,
   type NodeKind,
+  type NodePreset,
   type NodeSpec,
   type RunStatus,
   type SessionGraph,
@@ -99,22 +112,44 @@ function statusLabel(st?: RunStatus): { text: string; cls: string } {
 }
 
 function nextUniqueNodeId(nodes: NodeSpec[], prefix: string): string {
+  const cleanPrefix =
+    prefix.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'node';
   const used = new Set(nodes.map((n) => n.id));
   for (let i = 1; i < 999; i++) {
-    const cand = `${prefix}_${i}`;
+    const cand = `${cleanPrefix}_${i}`;
     if (!used.has(cand)) return cand;
   }
-  return `${prefix}_${Date.now()}`;
+  return `${cleanPrefix}_${Date.now()}`;
 }
 
 export default function SessionCanvasPage(): React.ReactElement {
-  const { sessionId } = useParams<{ sessionId: string }>();
+  const { sessionId, templateId } = useParams<{
+    sessionId?: string;
+    templateId?: string;
+  }>();
+  const isTemplateMode = Boolean(templateId);
+  const activeDocId = isTemplateMode ? templateId : sessionId;
+
+  const navigate = useNavigate();
   const appBar = useContext(AppBarContext);
   const { showToast } = useSimpleToast();
 
-  useSessionFlowSSE(sessionId);
-  const { data, error, isLoading, mutate } = useSessionFlowDetail(sessionId);
+  useSessionFlowSSE(activeDocId, isTemplateMode ? 'template' : 'session');
+  const sessionQuery = useSessionFlowDetail(
+    isTemplateMode ? undefined : sessionId
+  );
+  const templateQuery = useSessionTemplateDetail(
+    isTemplateMode ? templateId : undefined
+  );
+  const { data: presetsData, mutate: mutatePresets } = useNodePresets();
   const { data: harnessData } = useLocalHarnesses();
+
+  const docData = isTemplateMode ? templateQuery.data : sessionQuery.data;
+  const docError = isTemplateMode ? templateQuery.error : sessionQuery.error;
+  const docLoading = isTemplateMode
+    ? templateQuery.isLoading
+    : sessionQuery.isLoading;
+  const runState = isTemplateMode ? null : (sessionQuery.data?.runState ?? null);
 
   const [graph, setGraph] = useState<SessionGraph | null>(null);
   const [saving, setSaving] = useState(false);
@@ -124,9 +159,30 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
 
-  // Canvas pan & zoom
+  // Node Presets shelf & pointer-drag state
+  const [presetsOpen, setPresetsOpen] = useState(true);
+  const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<
+    string | null
+  >(null);
+  const [draggingPreset, setDraggingPreset] = useState<{
+    preset: NodePreset;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    moved: boolean;
+  } | null>(null);
+
+  // Save-as-Template modal state
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplTitle, setTplTitle] = useState('');
+  const [tplDesc, setTplDesc] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+  const [creatingFromTpl, setCreatingFromTpl] = useState(false);
+
+  // Canvas pan & zoom (offset X by 245 so default left preset shelf doesn't cover entry nodes)
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [pan, setPan] = useState({ x: 30, y: 20 });
+  const [pan, setPan] = useState({ x: 245, y: 24 });
   const [zoom, setZoom] = useState(1);
   const panDragRef = useRef<{
     startX: number;
@@ -163,16 +219,24 @@ export default function SessionCanvasPage(): React.ReactElement {
 
   const flushSave = useCallback(
     async (nextGraph: SessionGraph) => {
-      if (!sessionId) return;
+      if (!activeDocId) return;
       setSaving(true);
       try {
-        const saved = await saveSessionFlowGraph(sessionId, nextGraph);
-        // Sync normalized edge loop flags / IDs back quietly without clobbering active typing
-        setGraph((curr) => {
-          if (!curr || pendingSaveRef.current !== null) return curr;
-          return ensureNodeCoordinates(saved.graph);
-        });
-        await mutate(saved, { revalidate: false });
+        if (isTemplateMode) {
+          const saved = await saveSessionTemplateGraph(activeDocId, nextGraph);
+          setGraph((curr) => {
+            if (!curr || pendingSaveRef.current !== null) return curr;
+            return ensureNodeCoordinates(saved.graph);
+          });
+          await templateQuery.mutate(saved, { revalidate: false });
+        } else {
+          const saved = await saveSessionFlowGraph(activeDocId, nextGraph);
+          setGraph((curr) => {
+            if (!curr || pendingSaveRef.current !== null) return curr;
+            return ensureNodeCoordinates(saved.graph);
+          });
+          await sessionQuery.mutate(saved, { revalidate: false });
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), {
           variant: 'info',
@@ -181,7 +245,7 @@ export default function SessionCanvasPage(): React.ReactElement {
         setSaving(false);
       }
     },
-    [sessionId, mutate, showToast]
+    [activeDocId, isTemplateMode, sessionQuery, templateQuery, showToast]
   );
 
   const updateGraph = useCallback(
@@ -209,26 +273,41 @@ export default function SessionCanvasPage(): React.ReactElement {
     [flushSave]
   );
 
-  // Sync server graph when loaded or updated externally by a local CLI agent!
+  // Reset local state when switching between sessions / templates
+  const lastDocKeyRef = useRef<string>('');
   const lastServerYamlRef = useRef<string>('');
   useEffect(() => {
-    if (!data?.graph) return;
-    if (data.yaml !== lastServerYamlRef.current && !pendingSaveRef.current) {
-      lastServerYamlRef.current = data.yaml;
-      const positioned = ensureNodeCoordinates(data.graph);
-      setGraph(positioned);
-      setYamlDraft(data.yaml);
+    const key = `${isTemplateMode ? 'tpl' : 'sess'}:${activeDocId ?? ''}`;
+    if (key !== lastDocKeyRef.current) {
+      lastDocKeyRef.current = key;
+      lastServerYamlRef.current = '';
+      pendingSaveRef.current = null;
+      setGraph(null);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
     }
-  }, [data?.graph, data?.yaml]);
+  }, [activeDocId, isTemplateMode]);
+
+  useEffect(() => {
+    if (!docData?.graph) return;
+    if (docData.yaml !== lastServerYamlRef.current && !pendingSaveRef.current) {
+      lastServerYamlRef.current = docData.yaml;
+      const positioned = ensureNodeCoordinates(docData.graph);
+      setGraph(positioned);
+      setYamlDraft(docData.yaml);
+    }
+  }, [docData?.graph, docData?.yaml]);
 
   useEffect(() => {
     if (graph?.title) {
-      appBar.setTitle(graph.title);
+      appBar.setTitle(
+        isTemplateMode ? `[模板] ${graph.title}` : graph.title
+      );
     }
-  }, [appBar, graph?.title]);
+  }, [appBar, graph?.title, isTemplateMode]);
 
   // Auto-focus waiting human node when run pauses for human input
-  const waitingNodeIds = data?.runState?.waitingNodes ?? [];
+  const waitingNodeIds = runState?.waitingNodes ?? [];
   const firstWaitingId = waitingNodeIds[0] ?? null;
   const lastAutoFocusedWaitingRef = useRef<string | null>(null);
   useEffect(() => {
@@ -252,7 +331,7 @@ export default function SessionCanvasPage(): React.ReactElement {
   const clientToCanvas = useCallback(
     (clientX: number, clientY: number) => {
       const rect = canvasRef.current?.getBoundingClientRect();
-      if (!rect) return { x: 0, y: 0 };
+      if (!rect) return { x: 120, y: 180 };
       return {
         x: (clientX - rect.left - pan.x) / zoom,
         y: (clientY - rect.top - pan.y) / zoom,
@@ -261,9 +340,89 @@ export default function SessionCanvasPage(): React.ReactElement {
     [pan.x, pan.y, zoom]
   );
 
-  // Global mouse move/up handlers for node drag, canvas pan, and edge connect
+  const insertPresetNode = useCallback(
+    (preset: NodePreset, dropPosition?: { x: number; y: number }) => {
+      if (!graph) return;
+      const prefix =
+        preset.kind === 'human' ? 'human' : preset.harness || 'codex';
+      const newId = nextUniqueNodeId(graph.nodes, prefix);
+
+      let x = dropPosition?.x;
+      let y = dropPosition?.y;
+      const anchorId = dropPosition ? undefined : selectedNodeId;
+
+      if (x === undefined || y === undefined) {
+        const anchor = anchorId
+          ? graph.nodes.find((n) => n.id === anchorId)
+          : graph.nodes[graph.nodes.length - 1];
+        const baseX = anchor ? (anchor.x ?? 100) + 310 : 120;
+        const baseY = anchor ? (anchor.y ?? 180) : 180;
+        const colliding = graph.nodes.filter(
+          (n) =>
+            Math.abs((n.x ?? 0) - baseX) < 120 &&
+            Math.abs((n.y ?? 0) - baseY) < 90
+        ).length;
+        x = baseX;
+        y = baseY + colliding * 130;
+      } else {
+        x = Math.round(x);
+        y = Math.round(y);
+      }
+
+      const newNode: NodeSpec = {
+        id: newId,
+        name: preset.name,
+        kind: preset.kind === 'human' ? 'human' : 'agent',
+        ...(preset.kind !== 'human'
+          ? {
+              harness: preset.harness || 'codex',
+              model: preset.model || undefined,
+              effort: preset.effort || 'high',
+              isolateContext: preset.isolateContext || undefined,
+            }
+          : {}),
+        prompt: preset.prompt ?? '',
+        x,
+        y,
+      };
+
+      updateGraph((prev) => {
+        const nextEdges = [...prev.edges];
+        if (anchorId && prev.nodes.some((n) => n.id === anchorId)) {
+          nextEdges.push({
+            id: `${anchorId}->${newId}`,
+            from: anchorId,
+            to: newId,
+          });
+        }
+        return {
+          ...prev,
+          nodes: [...prev.nodes, newNode],
+          edges: nextEdges,
+        };
+      }, true);
+
+      setSelectedNodeId(newId);
+      setSelectedEdgeId(null);
+    },
+    [graph, selectedNodeId, updateGraph]
+  );
+
+  // Global mouse move/up handlers for node drag, canvas pan, edge connect, and preset drag-in!
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
+      if (draggingPreset) {
+        const dx = e.clientX - draggingPreset.startX;
+        const dy = e.clientY - draggingPreset.startY;
+        const moved =
+          draggingPreset.moved || Math.abs(dx) > 5 || Math.abs(dy) > 5;
+        setDraggingPreset((prev) =>
+          prev
+            ? { ...prev, clientX: e.clientX, clientY: e.clientY, moved }
+            : null
+        );
+        return;
+      }
       if (panDragRef.current) {
         const dx = e.clientX - panDragRef.current.startX;
         const dy = e.clientY - panDragRef.current.startY;
@@ -302,7 +461,31 @@ export default function SessionCanvasPage(): React.ReactElement {
       }
     };
 
-    const onUp = () => {
+    const onUp = (e: MouseEvent) => {
+      if (draggingPreset) {
+        const current = draggingPreset;
+        setDraggingPreset(null);
+        if (!current.moved) {
+          // Single click on preset card -> auto-insert onto canvas!
+          insertPresetNode(current.preset);
+        } else {
+          const rect = canvasRef.current?.getBoundingClientRect();
+          if (
+            rect &&
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom
+          ) {
+            const pt = clientToCanvas(e.clientX, e.clientY);
+            insertPresetNode(current.preset, {
+              x: pt.x - NODE_WIDTH / 2,
+              y: pt.y - NODE_HEIGHT / 2,
+            });
+          }
+        }
+        return;
+      }
       if (panDragRef.current) {
         panDragRef.current = null;
       }
@@ -324,74 +507,127 @@ export default function SessionCanvasPage(): React.ReactElement {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [zoom, connectingFrom, clientToCanvas, flushSave, graph]);
+  }, [
+    zoom,
+    connectingFrom,
+    draggingPreset,
+    clientToCanvas,
+    flushSave,
+    graph,
+    insertPresetNode,
+  ]);
 
-  const handleAddNode = (
-    preset:
-      | { kind: 'agent'; harness: 'codex' | 'agy' }
-      | { kind: 'human' }
-      | { kind: 'shell' },
-    afterNodeId?: string
+  const handleAddBlankNode = (
+    spec: { kind: 'agent'; harness: 'codex' | 'agy' } | { kind: 'human' }
   ) => {
-    if (!graph) return;
-    const anchorId = afterNodeId ?? selectedNodeId;
-    const anchor = anchorId
-      ? graph.nodes.find((n) => n.id === anchorId)
-      : graph.nodes[graph.nodes.length - 1];
+    insertPresetNode(
+      spec.kind === 'agent'
+        ? {
+            id: '',
+            name: spec.harness === 'codex' ? 'Codex 节点' : 'AGY 节点',
+            kind: 'agent',
+            harness: spec.harness,
+            effort: 'high',
+            prompt: '',
+          }
+        : {
+            id: '',
+            name: '人类节点',
+            kind: 'human',
+            prompt: '',
+          }
+    );
+  };
 
-    const prefix =
-      preset.kind === 'agent'
-        ? preset.harness
-        : preset.kind === 'human'
-          ? 'human'
-          : 'cmd';
-    const newId = nextUniqueNodeId(graph.nodes, prefix);
-    const defaultName =
-      preset.kind === 'agent'
-        ? preset.harness === 'codex'
-          ? 'Codex 节点'
-          : 'AGY 节点'
-        : preset.kind === 'human'
-          ? '人类节点'
-          : '命令节点';
+  const handleSaveNodeAsPreset = async (node: NodeSpec) => {
+    try {
+      await upsertNodePreset({
+        name: node.name,
+        kind: node.kind === 'human' ? 'human' : 'agent',
+        harness: node.kind === 'agent' ? node.harness || 'codex' : undefined,
+        model: node.kind === 'agent' ? node.model || undefined : undefined,
+        effort: node.kind === 'agent' ? node.effort || undefined : undefined,
+        prompt: node.prompt ?? '',
+        isolateContext: node.isolateContext || undefined,
+      });
+      await mutatePresets();
+      setPresetsOpen(true);
+      showToast(`已将「${node.name}」存入预制节点库，可随时拖入任意画布`, {
+        variant: 'info',
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    }
+  };
 
-    const baseX = anchor ? (anchor.x ?? 100) + 310 : 120;
-    const baseY = anchor ? (anchor.y ?? 180) : 180;
-    // Offset Y slightly if another node already sits near (baseX, baseY)
-    const colliding = graph.nodes.filter(
-      (n) =>
-        Math.abs((n.x ?? 0) - baseX) < 120 && Math.abs((n.y ?? 0) - baseY) < 90
-    ).length;
+  const handleDeletePreset = async (e: React.MouseEvent, presetId: string) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (confirmDeletePresetId !== presetId) {
+      setConfirmDeletePresetId(presetId);
+      return;
+    }
+    setConfirmDeletePresetId(null);
+    try {
+      await deleteNodePreset(presetId);
+      await mutatePresets();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    }
+  };
 
-    const newNode: NodeSpec = {
-      id: newId,
-      name: defaultName,
-      kind: preset.kind,
-      ...(preset.kind === 'agent'
-        ? { harness: preset.harness, effort: 'high', prompt: '' }
-        : { prompt: '' }),
-      x: baseX,
-      y: baseY + colliding * 130,
-    };
-
-    updateGraph((prev) => {
-      const nextEdges = [...prev.edges];
-      if (anchorId && prev.nodes.some((n) => n.id === anchorId)) {
-        nextEdges.push({
-          id: `${anchorId}->${newId}`,
-          from: anchorId,
-          to: newId,
-        });
+  const handleSaveSessionAsTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!graph || savingTpl) return;
+    setSavingTpl(true);
+    try {
+      if (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        await flushSave(pending);
       }
-      return {
-        ...prev,
-        nodes: [...prev.nodes, newNode],
-        edges: nextEdges,
-      };
-    }, true);
+      const created = await createSessionTemplate({
+        title: tplTitle.trim() || graph.title,
+        description: tplDesc.trim() || undefined,
+        graph,
+      });
+      setSaveTplOpen(false);
+      showToast(`已保存为 Session 模板：${created.graph.title}`, {
+        variant: 'info',
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    } finally {
+      setSavingTpl(false);
+    }
+  };
 
-    setSelectedNodeId(newId);
-    setSelectedEdgeId(null);
+  const handleCreateSessionFromThisTemplate = async () => {
+    if (!templateId || !graph || creatingFromTpl) return;
+    setCreatingFromTpl(true);
+    try {
+      if (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        await flushSave(pending);
+      }
+      const res = await createSessionFlow({
+        templateId,
+      });
+      navigate(`/sessions/${encodeURIComponent(res.graph.id)}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    } finally {
+      setCreatingFromTpl(false);
+    }
   };
 
   const handleConnectNodes = (fromId: string, toId: string) => {
@@ -403,9 +639,7 @@ export default function SessionCanvasPage(): React.ReactElement {
     const toNode = graph.nodes.find((n) => n.id === toId);
     const looksLikeBackEdge =
       fromId === toId ||
-      Boolean(
-        fromNode && toNode && (toNode.x ?? 0) <= (fromNode.x ?? 0)
-      );
+      Boolean(fromNode && toNode && (toNode.x ?? 0) <= (fromNode.x ?? 0));
 
     const newEdgeId = `${fromId}->${toId}`;
     updateGraph(
@@ -459,12 +693,12 @@ export default function SessionCanvasPage(): React.ReactElement {
       }),
       true
     );
-    setPan({ x: 30, y: 20 });
+    setPan({ x: presetsOpen ? 245 : 30, y: 24 });
     setZoom(1);
   };
 
   const handleStartRun = async (fromNodeId?: string, keepState = false) => {
-    if (!sessionId || !graph) return;
+    if (isTemplateMode || !sessionId || !graph) return;
     try {
       if (pendingSaveRef.current) {
         const pending = pendingSaveRef.current;
@@ -472,7 +706,7 @@ export default function SessionCanvasPage(): React.ReactElement {
         await flushSave(pending);
       }
       await startSessionFlowRun(sessionId, { fromNodeId, keepState });
-      await mutate();
+      await sessionQuery.mutate();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), {
         variant: 'info',
@@ -481,22 +715,22 @@ export default function SessionCanvasPage(): React.ReactElement {
   };
 
   const handleStopRun = async () => {
-    if (!sessionId) return;
+    if (isTemplateMode || !sessionId) return;
     await stopSessionFlowRun(sessionId);
-    await mutate();
+    await sessionQuery.mutate();
   };
 
   const handleResetRun = async () => {
-    if (!sessionId) return;
+    if (isTemplateMode || !sessionId) return;
     await resetSessionFlowRun(sessionId);
-    await mutate();
+    await sessionQuery.mutate();
   };
 
   const handleHumanSubmit = async (
     nodeId: string,
     opts: { nextNodeIds?: string[]; finish?: boolean }
   ) => {
-    if (!sessionId || submittingHuman) return;
+    if (isTemplateMode || !sessionId || submittingHuman) return;
     setSubmittingHuman(true);
     try {
       await submitSessionHumanDecision(sessionId, nodeId, {
@@ -505,7 +739,7 @@ export default function SessionCanvasPage(): React.ReactElement {
         finish: opts.finish,
       });
       setHumanInput('');
-      await mutate();
+      await sessionQuery.mutate();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), {
         variant: 'info',
@@ -515,9 +749,9 @@ export default function SessionCanvasPage(): React.ReactElement {
     }
   };
 
-  const runState = data?.runState ?? null;
   const runMeta = statusLabel(runState?.status);
   const isRunning = runState?.status === 'running';
+  const presets = presetsData?.presets ?? [];
 
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -570,7 +804,7 @@ export default function SessionCanvasPage(): React.ReactElement {
       );
   }, [graph, nodeMap, maxBottomY]);
 
-  if (isLoading && !graph) {
+  if (docLoading && !graph) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
         <Loader2 size={16} className="mr-2 animate-spin" />
@@ -579,18 +813,21 @@ export default function SessionCanvasPage(): React.ReactElement {
     );
   }
 
-  if (error || !graph) {
+  if (docError || !graph) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-        <p>加载 Session 失败：{error?.message ?? '未找到该任务'}</p>
+        <p>
+          加载{isTemplateMode ? '模板' : ' Session '}失败：
+          {docError?.message ?? '未找到该文件'}
+        </p>
       </div>
     );
   }
 
   const activeHarnessInfo =
-    selectedNode?.kind === 'agent'
+    selectedNode?.kind !== 'human'
       ? harnessData?.harnesses.find(
-          (h) => h.id === (selectedNode.harness || 'codex')
+          (h) => h.id === (selectedNode?.harness || 'codex')
         )
       : undefined;
   const availableModels = activeHarnessInfo?.models ?? [];
@@ -622,100 +859,177 @@ export default function SessionCanvasPage(): React.ReactElement {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
-      {/* Top Session Bar */}
+      {/* Top Header Bar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {isTemplateMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => navigate('/?tab=templates')}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <ArrowLeft size={12} />
+                模板库
+              </button>
+              <span className="shrink-0 rounded-full border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                Session 模板
+              </span>
+            </>
+          )}
+
           <input
             type="text"
             value={graph.title}
             onChange={(e) =>
               updateGraph((prev) => ({ ...prev, title: e.target.value }))
             }
-            placeholder="任务标题"
+            placeholder={isTemplateMode ? '模板名称' : '任务标题'}
             className="min-w-[160px] max-w-xs rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-foreground hover:border-border focus:border-primary focus:bg-background focus:outline-none"
           />
 
-          <div className="hidden items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2 py-1 text-xs md:flex">
-            <FolderGit2 size={13} className="shrink-0 text-muted-foreground" />
+          {isTemplateMode ? (
             <input
               type="text"
-              value={graph.workingDir ?? ''}
+              value={graph.description ?? ''}
               onChange={(e) =>
-                updateGraph((prev) => ({ ...prev, workingDir: e.target.value }))
+                updateGraph((prev) => ({
+                  ...prev,
+                  description: e.target.value,
+                }))
               }
-              placeholder="工作目录 working_dir"
-              className="w-56 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              placeholder="一句话说明此模板适用的任务场景（可选）"
+              className="hidden w-72 rounded-md border border-border bg-muted/30 px-2.5 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none md:block"
             />
-          </div>
+          ) : (
+            <div className="hidden items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2 py-1 text-xs md:flex">
+              <FolderGit2
+                size={13}
+                className="shrink-0 text-muted-foreground"
+              />
+              <input
+                type="text"
+                value={graph.workingDir ?? ''}
+                onChange={(e) =>
+                  updateGraph((prev) => ({
+                    ...prev,
+                    workingDir: e.target.value,
+                  }))
+                }
+                placeholder="工作目录 working_dir"
+                className="w-56 bg-transparent font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              />
+            </div>
+          )}
 
-          <span className="hidden truncate font-mono text-[11px] text-muted-foreground lg:inline">
-            {saving ? '保存中…' : `已同步 ~/.dagu/sessions/${graph.id}.yaml`}
+          <span className="hidden truncate font-mono text-[11px] text-muted-foreground xl:inline">
+            {saving
+              ? '保存中…'
+              : isTemplateMode
+                ? `已同步 ~/.dagu/templates/${graph.id}.yaml`
+                : `已同步 ~/.dagu/sessions/${graph.id}.yaml`}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {firstWaitingId && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedNodeId(firstWaitingId);
-                setSelectedEdgeId(null);
-              }}
-              className="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
-            >
-              <UserCheck size={13} />
-              人类节点「{nodeMap.get(firstWaitingId)?.name ?? firstWaitingId}
-              」待你决策
-            </button>
-          )}
-
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
-              runMeta.cls
-            )}
-          >
-            {isRunning && <Loader2 size={11} className="animate-spin" />}
-            {runMeta.text}
-            {runState && runState.totalSteps > 0
-              ? ` · ${runState.totalSteps} 步`
-              : ''}
-          </span>
-
-          {isRunning ? (
+          {isTemplateMode ? (
             <Button
               type="button"
-              variant="destructive"
               size="sm"
-              onClick={() => void handleStopRun()}
+              disabled={creatingFromTpl}
+              onClick={() => void handleCreateSessionFromThisTemplate()}
               className="h-7 px-3 text-xs"
             >
-              <Square size={12} className="mr-1" />
-              停止
+              {creatingFromTpl ? (
+                <Loader2 size={12} className="mr-1 animate-spin" />
+              ) : (
+                <Plus size={13} className="mr-1" />
+              )}
+              用此模板创建 Session
             </Button>
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void handleStartRun()}
-              className="h-7 px-3 text-xs"
-            >
-              <Play size={12} className="mr-1" />
-              运行
-            </Button>
-          )}
+            <>
+              {firstWaitingId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(firstWaitingId);
+                    setSelectedEdgeId(null);
+                  }}
+                  className="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+                >
+                  <UserCheck size={13} />
+                  人类节点「
+                  {nodeMap.get(firstWaitingId)?.name ?? firstWaitingId}
+                  」待你决策
+                </button>
+              )}
 
-          {runState && !isRunning && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              title="清空运行状态与历史输出"
-              onClick={() => void handleResetRun()}
-              className="h-7 px-2 text-xs"
-            >
-              <RotateCcw size={12} />
-            </Button>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                  runMeta.cls
+                )}
+              >
+                {isRunning && <Loader2 size={11} className="animate-spin" />}
+                {runMeta.text}
+                {runState && runState.totalSteps > 0
+                  ? ` · ${runState.totalSteps} 步`
+                  : ''}
+              </span>
+
+              {isRunning ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => void handleStopRun()}
+                  className="h-7 px-3 text-xs"
+                >
+                  <Square size={12} className="mr-1" />
+                  停止
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleStartRun()}
+                  className="h-7 px-3 text-xs"
+                >
+                  <Play size={12} className="mr-1" />
+                  运行
+                </Button>
+              )}
+
+              {runState && !isRunning && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  title="清空运行状态与历史输出"
+                  onClick={() => void handleResetRun()}
+                  className="h-7 px-2 text-xs"
+                >
+                  <RotateCcw size={12} />
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                title="将当前 Session 图结构保存为可复用的 Session 模板"
+                onClick={() => {
+                  setTplTitle(graph.title);
+                  setTplDesc(graph.description ?? '');
+                  setSaveTplOpen(true);
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                <CopyPlus size={13} className="mr-1" />
+                存为模板
+              </Button>
+            </>
           )}
 
           <Button
@@ -723,7 +1037,7 @@ export default function SessionCanvasPage(): React.ReactElement {
             variant="outline"
             size="sm"
             onClick={() => {
-              setYamlDraft(data?.yaml ?? '');
+              setYamlDraft(docData?.yaml ?? '');
               setYamlModalOpen(true);
             }}
             className="h-7 px-2.5 text-xs"
@@ -746,7 +1060,10 @@ export default function SessionCanvasPage(): React.ReactElement {
         <div
           ref={canvasRef}
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBg === '1') {
+            if (
+              e.target === e.currentTarget ||
+              (e.target as HTMLElement).dataset.canvasBg === '1'
+            ) {
               setSelectedNodeId(null);
               setSelectedEdgeId(null);
               panDragRef.current = {
@@ -761,7 +1078,9 @@ export default function SessionCanvasPage(): React.ReactElement {
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault();
               const delta = e.deltaY > 0 ? -0.08 : 0.08;
-              setZoom((z) => Math.min(1.6, Math.max(0.45, +(z + delta).toFixed(2))));
+              setZoom((z) =>
+                Math.min(1.6, Math.max(0.45, +(z + delta).toFixed(2)))
+              );
             } else {
               setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
             }
@@ -769,11 +1088,29 @@ export default function SessionCanvasPage(): React.ReactElement {
           data-canvas-bg="1"
           className="relative min-h-0 flex-1 select-none overflow-hidden bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:20px_20px]"
         >
-          {/* Top-Left Floating Add-Node Toolbar */}
+          {/* Top-Left Floating Toolbar (Only Presets + Codex + AGY + Human, NO Shell) */}
           <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1.5 shadow-sm backdrop-blur">
             <button
               type="button"
-              onClick={() => handleAddNode({ kind: 'agent', harness: 'codex' })}
+              onClick={() => setPresetsOpen((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                presetsOpen
+                  ? 'border-primary/40 bg-primary/15 text-primary'
+                  : 'border-border bg-background text-foreground hover:bg-muted'
+              )}
+            >
+              <Layers size={13} />
+              预制节点 ({presets.length})
+            </button>
+
+            <div className="mx-0.5 h-4 w-px bg-border" />
+
+            <button
+              type="button"
+              onClick={() =>
+                handleAddBlankNode({ kind: 'agent', harness: 'codex' })
+              }
               className="inline-flex items-center gap-1 rounded-md bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-400"
             >
               <Plus size={13} />
@@ -781,7 +1118,9 @@ export default function SessionCanvasPage(): React.ReactElement {
             </button>
             <button
               type="button"
-              onClick={() => handleAddNode({ kind: 'agent', harness: 'agy' })}
+              onClick={() =>
+                handleAddBlankNode({ kind: 'agent', harness: 'agy' })
+              }
               className="inline-flex items-center gap-1 rounded-md bg-teal-500/10 px-2.5 py-1 text-xs font-medium text-teal-600 transition-colors hover:bg-teal-500/20 dark:text-teal-400"
             >
               <Plus size={13} />
@@ -789,19 +1128,11 @@ export default function SessionCanvasPage(): React.ReactElement {
             </button>
             <button
               type="button"
-              onClick={() => handleAddNode({ kind: 'human' })}
+              onClick={() => handleAddBlankNode({ kind: 'human' })}
               className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
             >
               <Plus size={13} />
               人类节点
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAddNode({ kind: 'shell' })}
-              className="inline-flex items-center gap-1 rounded-md bg-muted px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted/80"
-            >
-              <Plus size={13} />
-              命令节点
             </button>
 
             <div className="mx-0.5 h-4 w-px bg-border" />
@@ -818,7 +1149,7 @@ export default function SessionCanvasPage(): React.ReactElement {
             <button
               type="button"
               onClick={() => {
-                setPan({ x: 30, y: 20 });
+                setPan({ x: presetsOpen ? 245 : 30, y: 24 });
                 setZoom(1);
               }}
               title="重置缩放与视角"
@@ -828,6 +1159,127 @@ export default function SessionCanvasPage(): React.ReactElement {
               {Math.round(zoom * 100)}%
             </button>
           </div>
+
+          {/* Left Draggable Node Presets Shelf ("让我可以直接拉进来") */}
+          {presetsOpen && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute left-3 top-14 z-20 flex max-h-[calc(100%-96px)] w-56 flex-col rounded-xl border border-border bg-card/95 shadow-md backdrop-blur"
+            >
+              <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                <div>
+                  <div className="text-xs font-semibold text-foreground">
+                    预制节点库
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    直接拖入画布，或单击添加
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPresetsOpen(false)}
+                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div className="space-y-1.5 overflow-y-auto p-2">
+                {presets.length === 0 ? (
+                  <p className="px-1 py-4 text-center text-[11px] text-muted-foreground">
+                    暂无预制节点。点选任意节点后可在右侧抽屉点「存为预制」沉淀常用节点。
+                  </p>
+                ) : (
+                  presets.map((p) => {
+                    const isHuman = p.kind === 'human';
+                    const isAgy = !isHuman && p.harness === 'agy';
+                    const badgeCls = isHuman
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                      : isAgy
+                        ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                        : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30';
+                    const badgeLabel = isHuman
+                      ? '人类'
+                      : (p.harness || 'codex').toUpperCase();
+
+                    return (
+                      <div
+                        key={p.id}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          setDraggingPreset({
+                            preset: p,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            moved: false,
+                          });
+                        }}
+                        className="group relative cursor-grab rounded-lg border border-border bg-background/80 p-2 transition-all hover:border-primary/50 hover:bg-background active:cursor-grabbing"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1">
+                            <GripVertical
+                              size={11}
+                              className="shrink-0 text-muted-foreground/60"
+                            />
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-semibold',
+                                badgeCls
+                              )}
+                            >
+                              {badgeLabel}
+                            </span>
+                            {!isHuman && p.effort && (
+                              <span className="rounded bg-muted px-1 font-mono text-[9px] text-muted-foreground">
+                                {p.effort}
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            title="删除此预制节点"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => void handleDeletePreset(e, p.id)}
+                            onBlur={() => {
+                              if (confirmDeletePresetId === p.id) {
+                                setConfirmDeletePresetId(null);
+                              }
+                            }}
+                            className={cn(
+                              'rounded px-1 py-0.5 text-[10px] transition-opacity',
+                              confirmDeletePresetId === p.id
+                                ? 'bg-rose-500 text-white opacity-100'
+                                : 'text-muted-foreground opacity-0 hover:bg-rose-500/10 hover:text-rose-500 group-hover:opacity-100'
+                            )}
+                          >
+                            {confirmDeletePresetId === p.id ? '删?' : '×'}
+                          </button>
+                        </div>
+
+                        <div className="mt-1 truncate text-xs font-medium text-foreground">
+                          {p.name}
+                        </div>
+                        {(p.description || p.prompt) && (
+                          <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-muted-foreground">
+                            {p.description || p.prompt}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="border-t border-border px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground">
+                ~/.dagu/presets/nodes.yaml
+              </div>
+            </div>
+          )}
 
           {/* Transformed Graph World */}
           <div
@@ -839,9 +1291,7 @@ export default function SessionCanvasPage(): React.ReactElement {
             className="absolute left-0 top-0 h-[4000px] w-[4000px]"
           >
             {/* SVG Edges Layer */}
-            <svg
-              className="pointer-events-none absolute left-0 top-0 h-full w-full overflow-visible"
-            >
+            <svg className="pointer-events-none absolute left-0 top-0 h-full w-full overflow-visible">
               <defs>
                 <marker
                   id="sf-arrow"
@@ -876,7 +1326,11 @@ export default function SessionCanvasPage(): React.ReactElement {
                 if (edge.label) badgeParts.push(edge.label);
                 else if (isLoop) badgeParts.push('循环');
                 if (isLoop && edge.maxLoops) {
-                  badgeParts.push(`${traversed}/${edge.maxLoops}`);
+                  badgeParts.push(
+                    isTemplateMode
+                      ? `≤${edge.maxLoops}轮`
+                      : `${traversed}/${edge.maxLoops}`
+                  );
                 } else if (traversed > 0) {
                   badgeParts.push(`×${traversed}`);
                 }
@@ -884,7 +1338,6 @@ export default function SessionCanvasPage(): React.ReactElement {
 
                 return (
                   <g key={edgeId} className="pointer-events-auto">
-                    {/* Wide invisible hit stroke for easy clicking */}
                     <path
                       d={geo.path}
                       fill="none"
@@ -914,7 +1367,9 @@ export default function SessionCanvasPage(): React.ReactElement {
                       }
                       className={cn(
                         'transition-colors',
-                        !isSelected && !isLoop && 'text-slate-400 dark:text-slate-500'
+                        !isSelected &&
+                          !isLoop &&
+                          'text-slate-400 dark:text-slate-500'
                       )}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -939,7 +1394,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                               setSelectedNodeId(null);
                             }}
                             className={cn(
-                              ' truncate rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-2xs',
+                              'truncate rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-2xs',
                               isSelected
                                 ? 'border-primary bg-primary text-primary-foreground'
                                 : isLoop
@@ -957,24 +1412,24 @@ export default function SessionCanvasPage(): React.ReactElement {
                 );
               })}
 
-              {/* Rubber-band line while dragging a new connection */}
-              {connectingFrom && (() => {
-                const src = nodeMap.get(connectingFrom.fromId);
-                if (!src) return null;
-                const sx = (src.x ?? 0) + NODE_WIDTH;
-                const sy = (src.y ?? 0) + NODE_HEIGHT / 2;
-                return (
-                  <line
-                    x1={sx}
-                    y1={sy}
-                    x2={connectingFrom.cursorX}
-                    y2={connectingFrom.cursorY}
-                    stroke="#3b82f6"
-                    strokeWidth={2}
-                    strokeDasharray="5 3"
-                  />
-                );
-              })()}
+              {connectingFrom &&
+                (() => {
+                  const src = nodeMap.get(connectingFrom.fromId);
+                  if (!src) return null;
+                  const sx = (src.x ?? 0) + NODE_WIDTH;
+                  const sy = (src.y ?? 0) + NODE_HEIGHT / 2;
+                  return (
+                    <line
+                      x1={sx}
+                      y1={sy}
+                      x2={connectingFrom.cursorX}
+                      y2={connectingFrom.cursorY}
+                      stroke="#3b82f6"
+                      strokeWidth={2}
+                      strokeDasharray="5 3"
+                    />
+                  );
+                })()}
             </svg>
 
             {/* HTML Node Cards Layer */}
@@ -986,21 +1441,16 @@ export default function SessionCanvasPage(): React.ReactElement {
               const isNodeDone = ns?.status === 'succeeded';
               const isNodeFailed = ns?.status === 'failed';
 
-              const kindBadge =
-                node.kind === 'agent'
-                  ? (node.harness || 'codex').toUpperCase()
-                  : node.kind === 'human'
-                    ? '人类节点'
-                    : 'SHELL';
+              const isHuman = node.kind === 'human';
+              const kindBadge = isHuman
+                ? '人类节点'
+                : (node.harness || 'codex').toUpperCase();
 
-              const kindColor =
-                node.kind === 'agent'
-                  ? node.harness === 'agy'
-                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
-                    : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30'
-                  : node.kind === 'human'
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                    : 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30';
+              const kindColor = isHuman
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                : node.harness === 'agy'
+                  ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                  : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30';
 
               return (
                 <div
@@ -1055,7 +1505,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     className="absolute -left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2 border-slate-400 bg-card transition-transform group-hover:scale-125 group-hover:border-primary"
                   />
 
-                  {/* Right Output Port (drag to ANY node to connect forward or loop!) */}
+                  {/* Right Output Port */}
                   <div
                     title="按住拖拽到任意节点连线（拖回前序节点即构成循环）"
                     onMouseDown={(e) => {
@@ -1079,16 +1529,10 @@ export default function SessionCanvasPage(): React.ReactElement {
                           kindColor
                         )}
                       >
-                        {node.kind === 'agent' ? (
-                          <Bot size={10} />
-                        ) : node.kind === 'human' ? (
-                          <UserCheck size={10} />
-                        ) : (
-                          <Terminal size={10} />
-                        )}
+                        {isHuman ? <UserCheck size={10} /> : <Bot size={10} />}
                         {kindBadge}
                       </span>
-                      {node.kind === 'agent' && node.effort && (
+                      {!isHuman && node.effort && (
                         <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                           {node.effort}
                         </span>
@@ -1126,7 +1570,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     <div className="truncate text-xs font-semibold text-foreground">
                       {node.name}
                     </div>
-                    {node.kind === 'agent' && node.model && (
+                    {!isHuman && node.model && (
                       <div className="truncate font-mono text-[10px] text-primary/80">
                         {node.model}
                       </div>
@@ -1134,7 +1578,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
                       {node.prompt?.trim()
                         ? node.prompt
-                        : node.kind === 'human'
+                        : isHuman
                           ? '等待你审阅上游输出并决定流转分支'
                           : '点击在右侧填写指令…'}
                     </div>
@@ -1144,9 +1588,28 @@ export default function SessionCanvasPage(): React.ReactElement {
             })}
           </div>
 
+          {/* Floating Ghost Card while dragging a Preset onto the Canvas */}
+          {draggingPreset?.moved && (
+            <div
+              style={{
+                left: `${draggingPreset.clientX - 105}px`,
+                top: `${draggingPreset.clientY - 38}px`,
+                width: `${NODE_WIDTH}px`,
+              }}
+              className="pointer-events-none fixed z-50 rounded-xl border-2 border-primary bg-card/95 p-3 opacity-90 shadow-xl"
+            >
+              <div className="text-xs font-semibold text-foreground">
+                {draggingPreset.preset.name}
+              </div>
+              <div className="mt-0.5 line-clamp-1 text-[10px] text-muted-foreground">
+                松开鼠标放置到画布此处
+              </div>
+            </div>
+          )}
+
           {/* Bottom Subtle Hint */}
-          <div className="pointer-events-none absolute bottom-2.5 left-3 rounded-md bg-card/85 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur">
-            拖拽右侧圆点 ● 连线到任意节点（拖回前序节点即构成循环回边） · 单击节点直接在右侧修改模型、强度与 Prompt
+          <div className="pointer-events-none absolute bottom-2.5 right-3 rounded-md bg-card/85 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur">
+            从左侧拖入预制节点 · 拖拽节点右侧 ● 连线或连回前序节点构成循环 · 单击节点在右侧改模型与 Prompt
           </div>
         </div>
 
@@ -1180,15 +1643,26 @@ export default function SessionCanvasPage(): React.ReactElement {
                   </div>
 
                   <div className="flex items-center gap-1">
-                    {!isRunning && (
+                    <button
+                      type="button"
+                      title="把当前节点配置存入左侧预制节点库，方便以后直接拖进来用"
+                      onClick={() => void handleSaveNodeAsPreset(selectedNode)}
+                      className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted"
+                    >
+                      <BookmarkPlus size={11} />
+                      存为预制
+                    </button>
+                    {!isTemplateMode && !isRunning && (
                       <button
                         type="button"
                         title="保留已有上游输出，从当前节点开始运行"
-                        onClick={() => void handleStartRun(selectedNode.id, true)}
+                        onClick={() =>
+                          void handleStartRun(selectedNode.id, true)
+                        }
                         className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted"
                       >
                         <Play size={11} />
-                        从此节点跑
+                        从此跑
                       </button>
                     )}
                     <button
@@ -1211,15 +1685,16 @@ export default function SessionCanvasPage(): React.ReactElement {
 
                 {/* Scrollable Body */}
                 <div className="flex-1 space-y-4 overflow-y-auto p-3.5 text-xs">
-                  {/* 1. Waiting Human Action Box (Top Priority when paused here!) */}
+                  {/* 1. Waiting Human Action Box */}
                   {isSelectedWaitingHuman && (
                     <div className="space-y-3 rounded-xl border-2 border-amber-500/60 bg-amber-500/10 p-3">
                       <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
                         <UserCheck size={15} />
-                        <span>轮到你决策（填写的意见会自动交接给下一节点）</span>
+                        <span>
+                          轮到你决策（填写的意见会自动交接给下一节点）
+                        </span>
                       </div>
 
-                      {/* Show upstream outputs handed off to this human node */}
                       {incomingNodes.map((up) => {
                         const upOut =
                           runState?.nodeStates?.[up.id]?.latestOutput?.trim();
@@ -1325,17 +1800,16 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   )}
 
-                  {/* 2. Node Kind Switcher */}
+                  {/* 2. Node Kind Switcher (ONLY Agent & Human) */}
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-medium text-muted-foreground">
                       节点类型
                     </label>
-                    <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/40 p-0.5">
+                    <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted/40 p-0.5">
                       {(
                         [
-                          { id: 'agent', label: 'Agent (OAuth)' },
+                          { id: 'agent', label: 'Agent (Codex / AGY)' },
                           { id: 'human', label: '人类节点' },
-                          { id: 'shell', label: '命令脚本' },
                         ] as { id: NodeKind; label: string }[]
                       ).map((k) => (
                         <button
@@ -1363,7 +1837,9 @@ export default function SessionCanvasPage(): React.ReactElement {
                           }
                           className={cn(
                             'rounded-md py-1 text-xs font-medium transition-colors',
-                            selectedNode.kind === k.id
+                            (selectedNode.kind === 'human'
+                              ? 'human'
+                              : 'agent') === k.id
                               ? 'bg-background text-foreground shadow-2xs'
                               : 'text-muted-foreground hover:text-foreground'
                           )}
@@ -1375,7 +1851,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                   </div>
 
                   {/* 3. Agent Config: Harness (Codex / AGY) + Specific Model + Effort */}
-                  {selectedNode.kind === 'agent' && (
+                  {selectedNode.kind !== 'human' && (
                     <>
                       <div className="space-y-1.5">
                         <label className="block text-[11px] font-medium text-muted-foreground">
@@ -1397,6 +1873,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                                         n.id === selectedNode.id
                                           ? {
                                               ...n,
+                                              kind: 'agent',
                                               harness: h,
                                               model: '',
                                             }
@@ -1537,14 +2014,12 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </>
                   )}
 
-                  {/* 4. Prompt / Command Script */}
+                  {/* 4. Prompt */}
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-medium text-muted-foreground">
-                      {selectedNode.kind === 'shell'
-                        ? 'Shell 命令脚本'
-                        : selectedNode.kind === 'human'
-                          ? '人工节点备注说明（可选）'
-                          : 'Prompt 指令'}
+                      {selectedNode.kind === 'human'
+                        ? '人工节点备注说明（可选）'
+                        : 'Prompt 指令'}
                     </label>
                     <textarea
                       rows={selectedNode.kind === 'human' ? 2 : 6}
@@ -1560,16 +2035,11 @@ export default function SessionCanvasPage(): React.ReactElement {
                         }))
                       }
                       placeholder={
-                        selectedNode.kind === 'shell'
-                          ? '例如：pytest tests/bench.py'
-                          : selectedNode.kind === 'human'
-                            ? '可选：提示你自己在这里检查什么'
-                            : '直接写这个节点要做的事（上游人类或 Agent 的输出会自动交接给它读）…'
+                        selectedNode.kind === 'human'
+                          ? '可选：提示你自己在这里检查什么'
+                          : '直接写这个节点要做的事（上游人类或 Agent 的输出会自动交接给它读）…'
                       }
-                      className={cn(
-                        'w-full resize-y rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none',
-                        selectedNode.kind === 'shell' && 'font-mono'
-                      )}
+                      className="w-full resize-y rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                     />
                   </div>
 
@@ -1726,7 +2196,8 @@ export default function SessionCanvasPage(): React.ReactElement {
                   </div>
 
                   {/* 7. Output & Multi-Round History Viewer */}
-                  {selectedNodeRun &&
+                  {!isTemplateMode &&
+                    selectedNodeRun &&
                     (selectedNodeRun.iterations > 0 ||
                       selectedNodeRun.latestError) && (
                       <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5">
@@ -1790,126 +2261,67 @@ export default function SessionCanvasPage(): React.ReactElement {
             )}
 
             {/* Edge Inspector Drawer */}
-            {!selectedNode && selectedEdge && (() => {
-              const edgeId =
-                selectedEdge.id ?? `${selectedEdge.from}->${selectedEdge.to}`;
-              const fromN = nodeMap.get(selectedEdge.from);
-              const toN = nodeMap.get(selectedEdge.to);
-              return (
-                <div className="flex flex-col">
-                  <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-                    <div className="truncate text-xs font-semibold text-foreground">
-                      连线：{fromN?.name ?? selectedEdge.from} →{' '}
-                      {toN?.name ?? selectedEdge.to}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteEdge(edgeId)}
-                        className="rounded p-1.5 text-muted-foreground hover:bg-rose-500/10 hover:text-rose-500"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedEdgeId(null)}
-                        className="rounded p-1.5 text-muted-foreground hover:bg-muted"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 p-3.5 text-xs">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] text-muted-foreground">
-                        分支标签 / 说明（人类按钮文案或 Agent 路由提示）
-                      </label>
-                      <input
-                        type="text"
-                        value={selectedEdge.label ?? ''}
-                        onChange={(e) =>
-                          updateGraph((prev) => ({
-                            ...prev,
-                            edges: prev.edges.map((item) =>
-                              (item.id ?? `${item.from}->${item.to}`) === edgeId
-                                ? { ...item, label: e.target.value }
-                                : item
-                            ),
-                          }))
-                        }
-                        placeholder="例如：确认通过 / 打回修改 / 测试失败重试"
-                        className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                      />
+            {!selectedNode &&
+              selectedEdge &&
+              (() => {
+                const edgeId =
+                  selectedEdge.id ?? `${selectedEdge.from}->${selectedEdge.to}`;
+                const fromN = nodeMap.get(selectedEdge.from);
+                const toN = nodeMap.get(selectedEdge.to);
+                return (
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
+                      <div className="truncate text-xs font-semibold text-foreground">
+                        连线：{fromN?.name ?? selectedEdge.from} →{' '}
+                        {toN?.name ?? selectedEdge.to}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteEdge(edgeId)}
+                          className="rounded p-1.5 text-muted-foreground hover:bg-rose-500/10 hover:text-rose-500"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedEdgeId(null)}
+                          className="rounded p-1.5 text-muted-foreground hover:bg-muted"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center justify-between rounded-md border border-border bg-muted/20 p-2.5">
-                      <span>作为循环回边（不阻塞前向汇聚节点）</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedEdge.loop)}
-                        onChange={(e) =>
-                          updateGraph(
-                            (prev) => ({
-                              ...prev,
-                              edges: prev.edges.map((item) =>
-                                (item.id ?? `${item.from}->${item.to}`) ===
-                                edgeId
-                                  ? {
-                                      ...item,
-                                      loop: e.target.checked,
-                                      maxLoops: e.target.checked
-                                        ? item.maxLoops || 5
-                                        : undefined,
-                                    }
-                                  : item
-                              ),
-                            }),
-                            true
-                          )
-                        }
-                      />
-                    </label>
-
-                    {selectedEdge.loop && (
+                    <div className="space-y-3 p-3.5 text-xs">
                       <div className="space-y-1">
                         <label className="block text-[11px] text-muted-foreground">
-                          该回边最大循环触发次数（防死循环）
+                          分支标签 / 说明（人类按钮文案或 Agent 路由提示）
                         </label>
                         <input
-                          type="number"
-                          min={1}
-                          max={50}
-                          value={selectedEdge.maxLoops ?? 5}
+                          type="text"
+                          value={selectedEdge.label ?? ''}
                           onChange={(e) =>
                             updateGraph((prev) => ({
                               ...prev,
                               edges: prev.edges.map((item) =>
                                 (item.id ?? `${item.from}->${item.to}`) ===
                                 edgeId
-                                  ? {
-                                      ...item,
-                                      maxLoops: Math.max(
-                                        1,
-                                        Number(e.target.value) || 5
-                                      ),
-                                    }
+                                  ? { ...item, label: e.target.value }
                                   : item
                               ),
                             }))
                           }
+                          placeholder="例如：确认通过 / 打回重做方案"
                           className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
                         />
                       </div>
-                    )}
 
-                    {fromN?.kind === 'shell' && (
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-muted-foreground">
-                          命令节点触发条件
-                        </label>
-                        <select
-                          value={selectedEdge.condition ?? ''}
+                      <label className="flex cursor-pointer items-center justify-between rounded-md border border-border bg-muted/20 p-2.5">
+                        <span>作为循环回边（不阻塞前向汇聚节点）</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedEdge.loop)}
                           onChange={(e) =>
                             updateGraph(
                               (prev) => ({
@@ -1919,7 +2331,10 @@ export default function SessionCanvasPage(): React.ReactElement {
                                   edgeId
                                     ? {
                                         ...item,
-                                        condition: e.target.value || undefined,
+                                        loop: e.target.checked,
+                                        maxLoops: e.target.checked
+                                          ? item.maxLoops || 5
+                                          : undefined,
                                       }
                                     : item
                                 ),
@@ -1927,25 +2342,117 @@ export default function SessionCanvasPage(): React.ReactElement {
                               true
                             )
                           }
-                          className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                        >
-                          <option value="">默认执行</option>
-                          <option value="exit_ok">
-                            仅当命令成功时 (exit code = 0)
-                          </option>
-                          <option value="exit_err">
-                            仅当命令失败时 (exit code != 0，可用于自动回跳修复)
-                          </option>
-                        </select>
-                      </div>
-                    )}
+                        />
+                      </label>
+
+                      {selectedEdge.loop && (
+                        <div className="space-y-1">
+                          <label className="block text-[11px] text-muted-foreground">
+                            该回边最大循环触发次数（防死循环）
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={selectedEdge.maxLoops ?? 5}
+                            onChange={(e) =>
+                              updateGraph((prev) => ({
+                                ...prev,
+                                edges: prev.edges.map((item) =>
+                                  (item.id ?? `${item.from}->${item.to}`) ===
+                                  edgeId
+                                    ? {
+                                        ...item,
+                                        maxLoops: Math.max(
+                                          1,
+                                          Number(e.target.value) || 5
+                                        ),
+                                      }
+                                    : item
+                                ),
+                              }))
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
           </aside>
         )}
       </div>
+
+      {/* Save Session as Template Modal */}
+      {saveTplOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={(e) => void handleSaveSessionAsTemplate(e)}
+            className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-foreground">
+                保存为 Session 模板
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSaveTplOpen(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-muted"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              将当前画布的节点配置、模型强度与循环连线保存到{' '}
+              <code className="rounded bg-muted px-1">~/.dagu/templates/</code>
+              ，后续新建任务时可直接选用。
+            </p>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                模板名称
+              </label>
+              <input
+                type="text"
+                required
+                value={tplTitle}
+                onChange={(e) => setTplTitle(e.target.value)}
+                placeholder="例如：双模型方案对撞 + 人类拍板"
+                className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                模板说明（可选）
+              </label>
+              <input
+                type="text"
+                value={tplDesc}
+                onChange={(e) => setTplDesc(e.target.value)}
+                placeholder="一句话描述适用场景"
+                className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSaveTplOpen(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit" size="sm" disabled={savingTpl}>
+                {savingTpl ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  '保存模板'
+                )}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Lightweight YAML Editor Modal */}
       {yamlModalOpen && (
@@ -1954,7 +2461,9 @@ export default function SessionCanvasPage(): React.ReactElement {
             <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
-                  Session 图 YAML（~/.dagu/sessions/{graph.id}.yaml）
+                  {isTemplateMode
+                    ? `Session 模板 YAML（~/.dagu/templates/${graph.id}.yaml）`
+                    : `Session 图 YAML（~/.dagu/sessions/${graph.id}.yaml）`}
                 </h3>
                 <p className="text-[11px] text-muted-foreground">
                   本地 Agent 直接读写此文件即可自动同步到画布
@@ -1986,15 +2495,25 @@ export default function SessionCanvasPage(): React.ReactElement {
                 type="button"
                 size="sm"
                 onClick={async () => {
-                  if (!sessionId) return;
+                  if (!activeDocId) return;
                   try {
-                    const saved = await saveSessionFlowYAML(
-                      sessionId,
-                      yamlDraft
-                    );
-                    lastServerYamlRef.current = saved.yaml;
-                    setGraph(ensureNodeCoordinates(saved.graph));
-                    await mutate(saved, { revalidate: false });
+                    if (isTemplateMode) {
+                      const saved = await saveSessionTemplateYAML(
+                        activeDocId,
+                        yamlDraft
+                      );
+                      lastServerYamlRef.current = saved.yaml;
+                      setGraph(ensureNodeCoordinates(saved.graph));
+                      await templateQuery.mutate(saved, { revalidate: false });
+                    } else {
+                      const saved = await saveSessionFlowYAML(
+                        activeDocId,
+                        yamlDraft
+                      );
+                      lastServerYamlRef.current = saved.yaml;
+                      setGraph(ensureNodeCoordinates(saved.graph));
+                      await sessionQuery.mutate(saved, { revalidate: false });
+                    }
                     setYamlModalOpen(false);
                     showToast('YAML 已保存并更新画布', { variant: 'info' });
                   } catch (err) {

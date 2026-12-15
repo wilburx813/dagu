@@ -1150,6 +1150,10 @@ function AppInner({ config: initialConfig }: Props): React.ReactElement {
                                             element={<SessionCanvasPage />}
                                           />
                                           <Route
+                                            path="/templates/:templateId"
+                                            element={<SessionCanvasPage />}
+                                          />
+                                          <Route
                                             path="/overview"
                                             element={<OverviewPage />}
                                           />

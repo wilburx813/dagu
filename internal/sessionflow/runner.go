@@ -77,12 +77,14 @@ type HumanDecisionRequest struct {
 	Finish      bool     `json:"finish,omitempty"`
 }
 
-// Engine manages session graph persistence, live runs, and SSE notifications.
+// Engine manages session graph persistence, templates, node presets, live runs, and SSE notifications.
 type Engine struct {
-	sessionsDir string
-	runsDir     string
-	defaultCwd  string
-	cli         CLIExecutor
+	sessionsDir  string
+	templatesDir string
+	presetsFile  string
+	runsDir      string
+	defaultCwd   string
+	cli          CLIExecutor
 
 	mu          sync.Mutex
 	activeRuns  map[string]*activeRunHandle
@@ -90,7 +92,7 @@ type Engine struct {
 }
 
 type SSEEvent struct {
-	Type      string `json:"type"` // "sessions_updated" | "run_updated"
+	Type      string `json:"type"` // "sessions_updated" | "run_updated" | "templates_updated" | "presets_updated"
 	SessionID string `json:"sessionId,omitempty"`
 }
 
@@ -101,16 +103,27 @@ func NewEngine(sessionsDir, runsDir, defaultCwd string, cli CLIExecutor) (*Engin
 	if err := os.MkdirAll(runsDir, 0o750); err != nil {
 		return nil, err
 	}
+	daguRoot := filepath.Dir(strings.TrimRight(sessionsDir, "/\\"))
+	templatesDir := filepath.Join(daguRoot, "templates")
+	presetsDir := filepath.Join(daguRoot, "presets")
+	if err := os.MkdirAll(templatesDir, 0o750); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(presetsDir, 0o750); err != nil {
+		return nil, err
+	}
 	if cli == nil {
 		cli = defaultCLIExecutor{}
 	}
 	e := &Engine{
-		sessionsDir: sessionsDir,
-		runsDir:     runsDir,
-		defaultCwd:  defaultCwd,
-		cli:         cli,
-		activeRuns:  make(map[string]*activeRunHandle),
-		subscribers: make(map[chan SSEEvent]struct{}),
+		sessionsDir:  sessionsDir,
+		templatesDir: templatesDir,
+		presetsFile:  filepath.Join(presetsDir, "nodes.yaml"),
+		runsDir:      runsDir,
+		defaultCwd:   defaultCwd,
+		cli:          cli,
+		activeRuns:   make(map[string]*activeRunHandle),
+		subscribers:  make(map[chan SSEEvent]struct{}),
 	}
 	return e, nil
 }

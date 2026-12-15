@@ -3,12 +3,8 @@
 
 import {
   LayoutGrid,
-  Layers,
-  Package,
   Settings,
-  Sparkles,
   SquareTerminal,
-  UserCheck,
 } from 'lucide-react';
 import * as React from 'react';
 import { useConfig } from '@/contexts/ConfigContext';
@@ -34,7 +30,7 @@ export type NavigationSection<T = NavigationLink> = {
 };
 
 /**
- * Streamlined navigation for the Multi-Session AI Workflow Workspace.
+ * Minimal navigation for the Local Multi-Session Cyclic Graph Workspace.
  */
 export function useNavigationSections(): {
   mainItems: NavigationLink[];
@@ -49,30 +45,9 @@ export function useNavigationSections(): {
       icon: <LayoutGrid size={16} />,
       activePaths: ['/', '/sessions'],
     },
-    {
-      to: '/cockpit',
-      text: '人类待办看板',
-      icon: <UserCheck size={16} />,
-      activePaths: ['/cockpit'],
-    },
-    {
-      to: '/queues',
-      text: '执行队列',
-      icon: <Layers size={16} />,
-    },
-    {
-      to: '/artifacts',
-      text: '交付产物',
-      icon: <Package size={16} />,
-    },
   ];
 
   const configItems: NavigationLink[] = [
-    {
-      to: '/skills',
-      text: 'Agent 技能',
-      icon: <Sparkles size={16} />,
-    },
     ...(config.terminalEnabled
       ? [
           {
@@ -94,7 +69,7 @@ export function useNavigationSections(): {
     sections: [
       {
         key: 'configure',
-        label: '工具与设置',
+        label: '设置',
         items: configItems,
       },
     ],

@@ -3,76 +3,52 @@
 
 import {
   ArrowRight,
-  Bot,
   FolderGit2,
+  GitBranch,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
-  Terminal,
   Trash2,
-  UserCheck,
 } from 'lucide-react';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { components } from '@/api/v1/schema';
 import { Button } from '@/components/ui/button';
 import { useSimpleToast } from '@/components/ui/simple-toast';
 import { AppBarContext } from '@/contexts/AppBarContext';
-import { useRemoteNode } from '@/contexts/RemoteNodeContext';
-import { useClient } from '@/hooks/api';
-import { cn } from '@/lib/utils';
-import { createLocalSession } from './api';
 import {
-  sessionDisplayTitle,
-  sessionStatusMeta,
+  createSessionFlow,
+  deleteSessionFlow,
+  type SessionSummary,
+  useSessionFlowList,
+} from '@/features/sessionflow/api';
+import { cn } from '@/lib/utils';
+import {
+  sessionFlowStatusMeta,
   SessionStatusIcon,
-  useSessionsList,
 } from './SessionSidebarList';
 
-type DAGFile = components['schemas']['DAGFile'];
-type FilterTab = 'all' | 'waiting' | 'running' | 'draft' | 'done';
+type FilterTab = 'all' | 'waiting' | 'running' | 'idle' | 'done';
 
-function summarizeSessionMeta(item: DAGFile): {
-  queue?: string;
-  labels: string[];
-  lastActive?: string;
-  hasArtifacts: boolean;
-} {
-  const queue = item.dag?.queue?.trim() || undefined;
-  const labels = (item.dag?.labels ?? item.dag?.tags ?? []).filter(Boolean);
-  const rawTime =
-    item.latestDAGRun?.finishedAt ||
-    item.latestDAGRun?.startedAt ||
-    item.latestDAGRun?.queuedAt;
-  let lastActive: string | undefined;
-  if (rawTime && !rawTime.startsWith('0001-')) {
-    const d = new Date(rawTime);
-    if (!Number.isNaN(d.getTime())) {
-      lastActive = d.toLocaleString('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    }
-  }
-  return {
-    queue,
-    labels,
-    lastActive,
-    hasArtifacts: Boolean(item.latestDAGRun?.artifactsAvailable),
-  };
+function formatShortTime(raw?: string): string | undefined {
+  if (!raw || raw.startsWith('0001-')) return undefined;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export default function SessionsPage(): React.ReactElement {
   const appBar = useContext(AppBarContext);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const remoteNode = useRemoteNode() || 'local';
-  const client = useClient();
   const { showToast } = useSimpleToast();
 
-  const { data, isLoading, mutate } = useSessionsList();
+  const { data, isLoading, mutate } = useSessionFlowList();
 
   const [showNewForm, setShowNewForm] = useState(false);
   const [title, setTitle] = useState('');
@@ -97,15 +73,16 @@ export default function SessionsPage(): React.ReactElement {
     }
   }, [searchParams, setSearchParams]);
 
-  const sessions = data?.dags ?? [];
+  const sessions = data?.sessions ?? [];
+  const sessionsDir = data?.sessionsDir || '~/.dagu/sessions';
 
   const counts = useMemo(() => {
-    const c = { all: sessions.length, waiting: 0, running: 0, draft: 0, done: 0 };
+    const c = { all: sessions.length, waiting: 0, running: 0, idle: 0, done: 0 };
     for (const s of sessions) {
-      const k = sessionStatusMeta(s).kind;
+      const k = sessionFlowStatusMeta(s.status).kind;
       if (k === 'waiting') c.waiting++;
       else if (k === 'running') c.running++;
-      else if (k === 'draft') c.draft++;
+      else if (k === 'idle') c.idle++;
       else c.done++;
     }
     return c;
@@ -115,29 +92,36 @@ export default function SessionsPage(): React.ReactElement {
     const kw = keyword.trim().toLowerCase();
     return [...sessions]
       .filter((item) => {
-        const k = sessionStatusMeta(item).kind;
+        const k = sessionFlowStatusMeta(item.status).kind;
         if (filterTab === 'waiting' && k !== 'waiting') return false;
         if (filterTab === 'running' && k !== 'running') return false;
-        if (filterTab === 'draft' && k !== 'draft') return false;
-        if (filterTab === 'done' && k !== 'succeeded' && k !== 'failed')
+        if (filterTab === 'idle' && k !== 'idle') return false;
+        if (
+          filterTab === 'done' &&
+          k !== 'succeeded' &&
+          k !== 'failed' &&
+          k !== 'stopped'
+        ) {
           return false;
+        }
         if (!kw) return true;
         return (
-          sessionDisplayTitle(item).toLowerCase().includes(kw) ||
-          item.fileName.toLowerCase().includes(kw)
+          (item.title || '').toLowerCase().includes(kw) ||
+          item.id.toLowerCase().includes(kw) ||
+          (item.workingDir || '').toLowerCase().includes(kw)
         );
       })
       .sort((a, b) => {
-        const rank = (d: DAGFile) => {
-          const k = sessionStatusMeta(d).kind;
+        const rank = (s: SessionSummary) => {
+          const k = sessionFlowStatusMeta(s.status).kind;
           if (k === 'waiting') return 0;
           if (k === 'running') return 1;
-          if (k === 'draft') return 2;
+          if (k === 'idle') return 2;
           return 3;
         };
         const r = rank(a) - rank(b);
         if (r !== 0) return r;
-        return b.fileName.localeCompare(a.fileName);
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
       });
   }, [sessions, filterTab, keyword]);
 
@@ -146,14 +130,14 @@ export default function SessionsPage(): React.ReactElement {
     if (creating) return;
     setCreating(true);
     try {
-      const resp = await createLocalSession({
+      const resp = await createSessionFlow({
         title: title.trim() || undefined,
         workingDir: workingDir.trim() || undefined,
       });
       setTitle('');
       setShowNewForm(false);
       await mutate();
-      navigate(`/dags/${encodeURIComponent(resp.fileName)}`);
+      navigate(`/sessions/${encodeURIComponent(resp.graph.id)}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), {
         variant: 'info',
@@ -163,33 +147,35 @@ export default function SessionsPage(): React.ReactElement {
     }
   };
 
-  const handleDelete = async (e: React.MouseEvent, item: DAGFile) => {
+  const handleDelete = async (e: React.MouseEvent, item: SessionSummary) => {
     e.stopPropagation();
-    if (confirmDeleteId !== item.fileName) {
-      setConfirmDeleteId(item.fileName);
+    if (confirmDeleteId !== item.id) {
+      setConfirmDeleteId(item.id);
       return;
     }
     setConfirmDeleteId(null);
-    const { error } = await client.DELETE('/dags/{fileName}', {
-      params: { path: { fileName: item.fileName }, query: { remoteNode } },
-    });
-    if (error) {
-      showToast(error.message || '删除失败', { variant: 'info' });
-      return;
+    try {
+      await deleteSessionFlow(item.id);
+      await mutate();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除失败', {
+        variant: 'info',
+      });
     }
-    await mutate();
   };
 
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 overflow-y-auto px-6 py-5">
-      {/* Compact Header */}
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-foreground">
             任务 Sessions
           </h1>
           <p className="text-xs text-muted-foreground">
-            在本地用 Agent 编排写入 <code className="rounded bg-muted px-1">~/.dagu/dags/</code> 会实时同步到这里；进入画布可微调节点、切换 Harness / 推理强度、插入人类节点并运行审批
+            本地 Agent 写入{' '}
+            <code className="rounded bg-muted px-1">{sessionsDir}</code>{' '}
+            会自动同步；点击任意节点即可直接改 Prompt / Codex & AGY 模型 / 推理强度，支持多路循环图与上下文自动交接
           </p>
         </div>
 
@@ -202,7 +188,7 @@ export default function SessionsPage(): React.ReactElement {
           }}
         >
           <Plus size={14} className="mr-1" />
-          新建空白 Session
+          新建任务 Session
         </Button>
       </div>
 
@@ -216,7 +202,7 @@ export default function SessionsPage(): React.ReactElement {
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Session 标题（例如：MUSA 算子延迟排查）"
+            placeholder="Session 标题（例如：MUSA 算子延迟排查与循环优化）"
             className="h-8 min-w-[220px] flex-1 rounded-md border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
           <div className="relative flex min-w-[240px] flex-1 items-center">
@@ -228,7 +214,7 @@ export default function SessionsPage(): React.ReactElement {
               type="text"
               value={workingDir}
               onChange={(e) => setWorkingDir(e.target.value)}
-              placeholder="工作目录 working_dir（可选）"
+              placeholder="工作目录 working_dir（默认 /Users/z.ai/Desktop/workspace）"
               className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
           </div>
@@ -259,7 +245,7 @@ export default function SessionsPage(): React.ReactElement {
               { id: 'all', label: '全部', count: counts.all },
               { id: 'waiting', label: '待人类决策', count: counts.waiting },
               { id: 'running', label: '执行中', count: counts.running },
-              { id: 'draft', label: '待运行', count: counts.draft },
+              { id: 'idle', label: '待运行', count: counts.idle },
               { id: 'done', label: '已结束', count: counts.done },
             ] as const
           ).map((tab) => (
@@ -311,23 +297,21 @@ export default function SessionsPage(): React.ReactElement {
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card/40 py-16 text-center">
           <p className="text-sm font-medium text-foreground">暂无任务 Session</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            在本地终端让 Agent 编排写入 <code className="rounded bg-muted px-1">~/.dagu/dags/</code>，或点右上角「新建空白 Session」手动搭节点
+            在本地终端让 Agent 编排写入{' '}
+            <code className="rounded bg-muted px-1">{sessionsDir}</code>
+            ，或点右上角「新建任务 Session」直接在画布上添加节点
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {filteredSessions.map((item) => {
-            const meta = sessionStatusMeta(item);
-            const summary = summarizeSessionMeta(item);
-            const runId = item.latestDAGRun?.dagRunId;
-            const targetUrl =
-              runId && (meta.kind === 'waiting' || meta.kind === 'running')
-                ? `/dags/${encodeURIComponent(item.fileName)}?run=${encodeURIComponent(runId)}`
-                : `/dags/${encodeURIComponent(item.fileName)}`;
+            const meta = sessionFlowStatusMeta(item.status);
+            const targetUrl = `/sessions/${encodeURIComponent(item.id)}`;
+            const lastActive = formatShortTime(item.updatedAt);
 
             return (
               <div
-                key={item.fileName}
+                key={item.id}
                 onClick={() => navigate(targetUrl)}
                 role="button"
                 tabIndex={0}
@@ -345,10 +329,10 @@ export default function SessionsPage(): React.ReactElement {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <h3 className="truncate text-sm font-semibold text-foreground group-hover:text-primary">
-                        {sessionDisplayTitle(item)}
+                        {item.title?.trim() || item.id}
                       </h3>
                       <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                        {item.fileName}
+                        {item.id}.yaml
                       </p>
                     </div>
                     <span
@@ -363,33 +347,29 @@ export default function SessionsPage(): React.ReactElement {
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                    {summary.queue && (
-                      <span className="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
-                        <Bot size={11} />
-                        队列: {summary.queue}
+                    <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
+                      <GitBranch size={11} />
+                      {item.nodeCount} 节点 · {item.edgeCount} 连线
+                    </span>
+                    {item.loopCount > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded bg-violet-500/10 px-1.5 py-0.5 font-medium text-violet-600 dark:text-violet-400">
+                        <RefreshCw size={10} />
+                        {item.loopCount} 循环边
                       </span>
                     )}
-                    {summary.hasArtifacts && (
-                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">
-                        <UserCheck size={11} />
-                        含交付产物
-                      </span>
-                    )}
-                    {summary.labels.slice(0, 3).map((lb) => (
-                      <span
-                        key={lb}
-                        className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5"
-                      >
-                        <Terminal size={11} />
-                        {lb}
-                      </span>
-                    ))}
-                    {summary.lastActive && (
+                    {lastActive && (
                       <span className="text-[11px] text-muted-foreground">
-                        活跃于 {summary.lastActive}
+                        更新于 {lastActive}
                       </span>
                     )}
                   </div>
+
+                  {item.workingDir && (
+                    <div className="mt-2 flex items-center gap-1 truncate font-mono text-[11px] text-muted-foreground/80">
+                      <FolderGit2 size={11} className="shrink-0" />
+                      <span className="truncate">{item.workingDir}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-2.5 text-xs">
@@ -402,8 +382,8 @@ export default function SessionsPage(): React.ReactElement {
                     )}
                   >
                     {meta.kind === 'waiting'
-                      ? '进入画布处理人类节点'
-                      : '打开任务画布'}
+                      ? '进入画布选择分支或输入意见'
+                      : '打开轻量画布'}
                     <ArrowRight size={13} />
                   </span>
 
@@ -412,18 +392,18 @@ export default function SessionsPage(): React.ReactElement {
                     title="删除该 Session"
                     onClick={(e) => void handleDelete(e, item)}
                     onBlur={() => {
-                      if (confirmDeleteId === item.fileName) {
+                      if (confirmDeleteId === item.id) {
                         setConfirmDeleteId(null);
                       }
                     }}
                     className={cn(
                       'rounded px-1.5 py-1 text-[11px] transition-opacity',
-                      confirmDeleteId === item.fileName
+                      confirmDeleteId === item.id
                         ? 'bg-rose-500 text-white opacity-100'
                         : 'text-muted-foreground opacity-0 hover:bg-rose-500/10 hover:text-rose-500 group-hover:opacity-100'
                     )}
                   >
-                    {confirmDeleteId === item.fileName ? (
+                    {confirmDeleteId === item.id ? (
                       '确认删除？'
                     ) : (
                       <Trash2 size={13} />

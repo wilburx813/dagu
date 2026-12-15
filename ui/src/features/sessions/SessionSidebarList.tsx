@@ -6,42 +6,36 @@ import {
   Circle,
   Loader2,
   Plus,
+  Square,
   UserCheck,
   XCircle,
 } from 'lucide-react';
 import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  PathsDagsGetParametersQueryOrder,
-  PathsDagsGetParametersQuerySort,
-  type components,
-} from '@/api/v1/schema';
-import { useRemoteNode } from '@/contexts/RemoteNodeContext';
-import { useQuery } from '@/hooks/api';
-import { useDAGsListSSE } from '@/hooks/useDAGsListSSE';
-import { sseFallbackOptions } from '@/hooks/useSSECacheSync';
+  type RunStatus,
+  type SessionSummary,
+  useSessionFlowList,
+  useSessionFlowSSE,
+} from '@/features/sessionflow/api';
 import { cn } from '@/lib/utils';
 
-type DAGFile = components['schemas']['DAGFile'];
+export type SessionVisualKind =
+  | 'waiting'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'stopped'
+  | 'idle';
 
-export function sessionStatusMeta(item: DAGFile): {
-  kind: 'waiting' | 'running' | 'succeeded' | 'failed' | 'draft';
+export function sessionFlowStatusMeta(status?: RunStatus): {
+  kind: SessionVisualKind;
   label: string;
   dotClass: string;
   badgeClass: string;
 } {
-  const label = item.latestDAGRun?.statusLabel;
-  const runId = item.latestDAGRun?.dagRunId;
-  if (!runId || !label || label === 'not_started') {
-    return {
-      kind: 'draft',
-      label: '待运行',
-      dotClass: 'text-muted-foreground',
-      badgeClass: 'bg-muted text-muted-foreground border-border',
-    };
-  }
-  switch (label) {
-    case 'waiting':
+  switch (status) {
+    case 'waiting_human':
       return {
         kind: 'waiting',
         label: '待你决策',
@@ -50,16 +44,14 @@ export function sessionStatusMeta(item: DAGFile): {
           'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
       };
     case 'running':
-    case 'queued':
       return {
         kind: 'running',
-        label: label === 'queued' ? '排队中' : '执行中',
+        label: '执行中',
         dotClass: 'text-blue-500',
         badgeClass:
           'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30',
       };
     case 'succeeded':
-    case 'partially_succeeded':
       return {
         kind: 'succeeded',
         label: '已完成',
@@ -67,48 +59,36 @@ export function sessionStatusMeta(item: DAGFile): {
         badgeClass:
           'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
       };
-    default:
+    case 'failed':
       return {
         kind: 'failed',
-        label: label === 'aborted' ? '已中止' : '失败',
+        label: '失败',
         dotClass: 'text-rose-500',
         badgeClass:
           'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
       };
+    case 'stopped':
+      return {
+        kind: 'stopped',
+        label: '已停止',
+        dotClass: 'text-muted-foreground',
+        badgeClass: 'bg-muted text-muted-foreground border-border',
+      };
+    default:
+      return {
+        kind: 'idle',
+        label: '待运行',
+        dotClass: 'text-muted-foreground',
+        badgeClass: 'bg-muted text-muted-foreground border-border',
+      };
   }
-}
-
-export function sessionDisplayTitle(item: DAGFile): string {
-  const desc = item.dag?.description?.trim();
-  if (desc) return desc;
-  return item.dag?.name || item.fileName;
-}
-
-export function useSessionsList() {
-  const remoteNode = useRemoteNode() || 'local';
-  const queryParams = React.useMemo(
-    () => ({
-      remoteNode,
-      page: 1,
-      perPage: 100,
-      sort: PathsDagsGetParametersQuerySort.name,
-      order: PathsDagsGetParametersQueryOrder.desc,
-    }),
-    [remoteNode]
-  );
-  const sse = useDAGsListSSE(queryParams, true);
-  return useQuery(
-    '/dags',
-    { params: { query: queryParams } },
-    sseFallbackOptions(sse)
-  );
 }
 
 export function SessionStatusIcon({
   kind,
   size = 13,
 }: {
-  kind: ReturnType<typeof sessionStatusMeta>['kind'];
+  kind: SessionVisualKind;
   size?: number;
 }) {
   switch (kind) {
@@ -119,12 +99,21 @@ export function SessionStatusIcon({
         <Loader2 size={size} className="shrink-0 animate-spin text-blue-500" />
       );
     case 'succeeded':
-      return <CheckCircle2 size={size} className="shrink-0 text-emerald-500" />;
+      return (
+        <CheckCircle2 size={size} className="shrink-0 text-emerald-500" />
+      );
     case 'failed':
       return <XCircle size={size} className="shrink-0 text-rose-500" />;
+    case 'stopped':
+      return (
+        <Square size={size - 2} className="shrink-0 text-muted-foreground" />
+      );
     default:
       return (
-        <Circle size={size - 2} className="shrink-0 text-muted-foreground/70" />
+        <Circle
+          size={size - 2}
+          className="shrink-0 text-muted-foreground/70"
+        />
       );
   }
 }
@@ -138,22 +127,23 @@ export function SessionSidebarList({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { data } = useSessionsList();
-  const sessions = data?.dags ?? [];
+  useSessionFlowSSE();
+  const { data } = useSessionFlowList();
+  const sessions = data?.sessions ?? [];
 
   const sortedSessions = React.useMemo(() => {
-    const rank = (d: DAGFile) => {
-      const k = sessionStatusMeta(d).kind;
+    const rank = (s: SessionSummary) => {
+      const k = sessionFlowStatusMeta(s.status).kind;
       if (k === 'waiting') return 0;
       if (k === 'running') return 1;
-      if (k === 'draft') return 2;
+      if (k === 'idle') return 2;
       if (k === 'failed') return 3;
       return 4;
     };
     return [...sessions].sort((a, b) => {
       const diff = rank(a) - rank(b);
       if (diff !== 0) return diff;
-      return b.fileName.localeCompare(a.fileName);
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
   }, [sessions]);
 
@@ -181,19 +171,20 @@ export function SessionSidebarList({
             <span>任务 Sessions</span>
             <span>{sortedSessions.length}</span>
           </div>
-          <div className="max-h-[46vh] space-y-0.5 overflow-y-auto pr-0.5">
+          <div className="max-h-[52vh] space-y-0.5 overflow-y-auto pr-0.5">
             {sortedSessions.map((item) => {
-              const meta = sessionStatusMeta(item);
-              const target = `/dags/${encodeURIComponent(item.fileName)}`;
+              const meta = sessionFlowStatusMeta(item.status);
+              const target = `/sessions/${encodeURIComponent(item.id)}`;
               const active =
                 location.pathname === target ||
                 location.pathname.startsWith(`${target}/`);
+              const displayTitle = item.title?.trim() || item.id;
               return (
                 <Link
-                  key={item.fileName}
+                  key={item.id}
                   to={target}
                   onClick={onNavItemClick}
-                  title={`${sessionDisplayTitle(item)} (${meta.label})`}
+                  title={`${displayTitle} (${meta.label})`}
                   className={cn(
                     'flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors',
                     active
@@ -203,7 +194,7 @@ export function SessionSidebarList({
                 >
                   <SessionStatusIcon kind={meta.kind} size={13} />
                   <span className="min-w-0 flex-1 truncate">
-                    {sessionDisplayTitle(item)}
+                    {displayTitle}
                   </span>
                   {meta.kind === 'waiting' && (
                     <span className="shrink-0 rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">

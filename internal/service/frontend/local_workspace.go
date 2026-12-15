@@ -6,7 +6,6 @@ package frontend
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,9 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dagucloud/dagu/v2/internal/project"
+	"github.com/dagucloud/dagu/v2/internal/sessionflow"
 	"github.com/go-chi/chi/v5"
-	"github.com/goccy/go-yaml"
 )
 
 const harnessCacheTTL = 5 * time.Minute
@@ -41,38 +39,125 @@ type localHarnessesResponse struct {
 	Harnesses []localHarnessInfo `json:"harnesses"`
 }
 
-type createSessionRequest struct {
-	Title      string `json:"title"`
-	WorkingDir string `json:"workingDir,omitempty"`
-}
-
-type createSessionResponse struct {
-	FileName string `json:"fileName"`
-	Title    string `json:"title"`
-}
-
 var (
 	harnessCacheMu      sync.Mutex
 	harnessCacheExpires time.Time
 	harnessCacheData    *localHarnessesResponse
 )
 
-func (srv *Server) setupLocalWorkspaceRoutes(_ context.Context, r *chi.Mux, apiV1BasePath string) {
+func (srv *Server) setupLocalWorkspaceRoutes(ctx context.Context, r *chi.Mux, apiV1BasePath string) {
 	r.Get(path.Join(apiV1BasePath, "local-harnesses"), srv.handleGetLocalHarnesses)
-	r.Post(path.Join(apiV1BasePath, "local-sessions"), srv.handleCreateLocalSession)
+
+	daguRoot := filepath.Dir(strings.TrimRight(srv.config.Paths.DAGsDir, "/\\"))
+	if daguRoot == "" || daguRoot == "." {
+		home, _ := os.UserHomeDir()
+		daguRoot = filepath.Join(home, ".dagu")
+	}
+	sessionsDir := filepath.Join(daguRoot, "sessions")
+	runsDir := filepath.Join(srv.config.Paths.DataDir, "sessionflow-runs")
+	defaultCwd := resolveDefaultWorkspaceDir()
+
+	eng, err := sessionflow.NewEngine(sessionsDir, runsDir, defaultCwd, nil)
+	if err == nil {
+		seedInitialSessionIfEmpty(eng, sessionsDir, defaultCwd)
+		eng.StartFileWatcher(ctx)
+		r.Route(path.Join(apiV1BasePath, "sessionflow"), func(sr chi.Router) {
+			eng.MountRoutes(sr)
+		})
+	}
+}
+
+func resolveDefaultWorkspaceDir() string {
+	home, _ := os.UserHomeDir()
+	ws := filepath.Join(home, "Desktop", "workspace")
+	if info, err := os.Stat(ws); err == nil && info.IsDir() {
+		return ws
+	}
+	if home != "" {
+		return home
+	}
+	return os.TempDir()
+}
+
+func seedInitialSessionIfEmpty(eng *sessionflow.Engine, sessionsDir, defaultCwd string) {
+	entries, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() && (strings.HasSuffix(ent.Name(), ".yaml") || strings.HasSuffix(ent.Name(), ".yml")) {
+			return
+		}
+	}
+	_, _, _ = eng.SaveSessionGraph("example-loop-flow", sessionflow.SessionGraph{
+		ID:         "example-loop-flow",
+		Title:      "示例：双路分析 + 多分支循环拍板",
+		WorkingDir: defaultCwd,
+		Nodes: []sessionflow.NodeSpec{
+			{
+				ID:      "codex_plan",
+				Name:    "方案设计",
+				Kind:    sessionflow.NodeKindAgent,
+				Harness: "codex",
+				Effort:  "high",
+				Prompt:  "给出核心架构与执行方案。",
+				X:       100,
+				Y:       100,
+			},
+			{
+				ID:      "agy_review",
+				Name:    "独立挑刺",
+				Kind:    sessionflow.NodeKindAgent,
+				Harness: "agy",
+				Effort:  "high",
+				Prompt:  "审视潜在风险、边界条件与更优解法。",
+				X:       100,
+				Y:       280,
+			},
+			{
+				ID:      "summary",
+				Name:    "方案汇总",
+				Kind:    sessionflow.NodeKindAgent,
+				Harness: "codex",
+				Effort:  "medium",
+				Prompt:  "综合上游两份分析，收敛出一份清晰可执行的方案。",
+				X:       430,
+				Y:       190,
+			},
+			{
+				ID:     "human_gate",
+				Name:   "人类拍板",
+				Kind:   sessionflow.NodeKindHuman,
+				Prompt: "确认进入实现，或带着修改意见跳回任意上游节点循环迭代。",
+				X:      750,
+				Y:      190,
+			},
+			{
+				ID:      "implement",
+				Name:    "落地执行",
+				Kind:    sessionflow.NodeKindAgent,
+				Harness: "codex",
+				Effort:  "xhigh",
+				Prompt:  "按照拍板方案与人类补充意见完成实现与验证。",
+				X:       1070,
+				Y:       190,
+			},
+		},
+		Edges: []sessionflow.EdgeSpec{
+			{From: "codex_plan", To: "summary"},
+			{From: "agy_review", To: "summary"},
+			{From: "summary", To: "human_gate"},
+			{From: "human_gate", To: "implement", Label: "确认通过"},
+			{From: "human_gate", To: "codex_plan", Label: "打回重做方案", Loop: true, MaxLoops: 5},
+			{From: "human_gate", To: "summary", Label: "打回重新汇总", Loop: true, MaxLoops: 5},
+		},
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]any{
-		"code":    "local_workspace_error",
-		"message": message,
-	})
 }
 
 func (srv *Server) handleGetLocalHarnesses(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +216,6 @@ func findLocalBinary(name string) string {
 func discoverLocalHarnesses(ctx context.Context) localHarnessesResponse {
 	codexBin := findLocalBinary("codex")
 	agyBin := findLocalBinary("agy")
-	claudeBin := findLocalBinary("claude")
 
 	codexDefault, codexModels := discoverCodexModels()
 	agyModels := discoverAgyModels(ctx, agyBin)
@@ -140,7 +224,7 @@ func discoverLocalHarnesses(ctx context.Context) localHarnessesResponse {
 		Harnesses: []localHarnessInfo{
 			{
 				ID:           "codex",
-				Label:        "Codex",
+				Label:        "Codex (OAuth)",
 				Installed:    codexBin != "",
 				DefaultModel: codexDefault,
 				Models:       codexModels,
@@ -148,21 +232,10 @@ func discoverLocalHarnesses(ctx context.Context) localHarnessesResponse {
 			},
 			{
 				ID:        "agy",
-				Label:     "AGY (Antigravity)",
+				Label:     "AGY (OAuth)",
 				Installed: agyBin != "",
 				Models:    agyModels,
 				Efforts:   []string{"low", "medium", "high", "xhigh", "max"},
-			},
-			{
-				ID:        "claude",
-				Label:     "Claude Code",
-				Installed: claudeBin != "",
-				Models: []localHarnessModel{
-					{ID: "sonnet", DisplayName: "Claude Sonnet"},
-					{ID: "opus", DisplayName: "Claude Opus"},
-					{ID: "haiku", DisplayName: "Claude Haiku"},
-				},
-				Efforts: []string{"low", "medium", "high", "max"},
 			},
 		},
 	}
@@ -199,6 +272,7 @@ func discoverCodexModels() (string, []localHarnessModel) {
 	}
 	add("gpt-5.4", "GPT-5.4")
 	add("gpt-5.3-codex", "GPT-5.3 Codex")
+	add("gpt-5.2-codex", "GPT-5.2 Codex")
 	add("o3", "o3")
 	return defaultModel, models
 }
@@ -233,101 +307,4 @@ func discoverAgyModels(ctx context.Context, agyBin string) []localHarnessModel {
 		models = append(models, localHarnessModel{ID: id, DisplayName: display})
 	}
 	return models
-}
-
-func buildStarterSessionYAML(title, workingDir string) string {
-	type step map[string]any
-	doc := map[string]any{
-		"description": title,
-		"type":        "graph",
-	}
-	if strings.TrimSpace(workingDir) != "" {
-		doc["working_dir"] = strings.TrimSpace(workingDir)
-	}
-	doc["steps"] = []step{
-		{
-			"id":     "agent_work",
-			"name":   "Codex · 方案分析与执行",
-			"action": "harness.run",
-			"with": map[string]any{
-				"provider": "codex",
-				"effort":   "high",
-				"prompt":   "请围绕任务「" + title + "」给出分析方案与可执行结果，直接输出完整 Markdown 报告。",
-			},
-			"stdout": map[string]any{"artifact": "result.md"},
-		},
-		{
-			"id":      "human_review",
-			"name":    "人类审核节点",
-			"depends": []string{"agent_work"},
-			"action":  "human.task",
-			"with": map[string]any{
-				"prompt":    "请审阅 result.md，确认通过或填写修改意见打回继续迭代。",
-				"artifacts": []string{"result.md"},
-				"push_back": map[string]any{
-					"rewind_to": "agent_work",
-					"form": map[string]any{
-						"type":                 "object",
-						"additionalProperties": false,
-						"required":             []string{"feedback"},
-						"properties": map[string]any{
-							"feedback": map[string]any{
-								"type":  "string",
-								"title": "修改意见",
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	raw, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Sprintf("description: %q\ntype: graph\nsteps: []\n", title)
-	}
-	return string(raw)
-}
-
-func (srv *Server) handleCreateLocalSession(w http.ResponseWriter, r *http.Request) {
-	if srv.dagRepository == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "DAG repository unavailable")
-		return
-	}
-	var req createSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "请求参数解析失败: "+err.Error())
-		return
-	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = "新任务 " + time.Now().Format("01-02 15:04")
-	}
-
-	workDir := strings.TrimSpace(req.WorkingDir)
-	fileName := fmt.Sprintf("session-%s", time.Now().Format("20060102-150405"))
-	for n := 1; n < 20; n++ {
-		if existing, _ := srv.dagRepository.GetSpec(r.Context(), fileName); existing == "" {
-			break
-		}
-		fileName = fmt.Sprintf("session-%s-%d", time.Now().Format("20060102-150405"), n)
-	}
-
-	if workDir == "" {
-		defaultSessionDir := filepath.Join(srv.config.Paths.DataDir, "sessions", fileName)
-		if err := os.MkdirAll(defaultSessionDir, 0o750); err == nil {
-			workDir = defaultSessionDir
-		}
-	}
-
-	starterYAML := buildStarterSessionYAML(title, workDir)
-	if err := srv.dagRepository.Create(r.Context(), fileName, []byte(starterYAML)); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "创建 Session 失败: "+err.Error())
-		return
-	}
-	srv.dagMutationWakes(project.DefaultName)(fileName)
-
-	writeJSON(w, http.StatusCreated, createSessionResponse{
-		FileName: fileName,
-		Title:    title,
-	})
 }

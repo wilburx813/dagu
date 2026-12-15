@@ -96,6 +96,9 @@ const AdministrationPage = React.lazy(() => import('./pages/administration'));
 const SessionsPage = React.lazy(
   () => import('./features/sessions/SessionsPage')
 );
+const SessionCanvasPage = React.lazy(
+  () => import('./features/sessionflow/SessionCanvasPage')
+);
 const APIKeysPage = React.lazy(() => import('./pages/api-keys'));
 const ServiceAccountsPage = React.lazy(
   () => import('./pages/service-accounts')
@@ -1141,6 +1144,10 @@ function AppInner({ config: initialConfig }: Props): React.ReactElement {
                                           <Route
                                             path="/sessions"
                                             element={<SessionsPage />}
+                                          />
+                                          <Route
+                                            path="/sessions/:sessionId"
+                                            element={<SessionCanvasPage />}
                                           />
                                           <Route
                                             path="/overview"

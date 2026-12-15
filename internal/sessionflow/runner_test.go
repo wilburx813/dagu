@@ -1,0 +1,191 @@
+// Copyright The Dagu Authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sessionflow
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type fakeCLI struct {
+	mu    sync.Mutex
+	calls []AgentExecRequest
+	fn    func(callIdx int, req AgentExecRequest) (string, string, error)
+}
+
+func (f *fakeCLI) RunAgent(_ context.Context, req AgentExecRequest) (string, string, string, error) {
+	f.mu.Lock()
+	idx := len(f.calls)
+	f.calls = append(f.calls, req)
+	fn := f.fn
+	f.mu.Unlock()
+	reply, sid, err := fn(idx, req)
+	return reply, sid, "", err
+}
+
+func (f *fakeCLI) RunShell(_ context.Context, script, _, handoffIn string) (string, int, error) {
+	return "shell:" + script + "|in:" + handoffIn, 0, nil
+}
+
+func waitForStatus(t *testing.T, eng *Engine, sessionID string, want RunStatus) *RunState {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := eng.LoadRunState(sessionID)
+		if err == nil && st != nil && st.Status == want {
+			return st
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st, _ := eng.LoadRunState(sessionID)
+	t.Fatalf("timed out waiting for status %q (got %+v)", want, st)
+	return nil
+}
+
+func TestParallelJoinAutoHandoffAndMultiLoopHumanGraph(t *testing.T) {
+	dir := t.TempDir()
+	fake := &fakeCLI{}
+	fake.fn = func(_ int, req AgentExecRequest) (string, string, error) {
+		switch {
+		case strings.Contains(req.Prompt, "做方案设计") || (req.PrevSessionID == "sid-design"):
+			if req.PrevSessionID == "sid-design" {
+				return "方案 v2（已采纳人类反馈）", "sid-design", nil
+			}
+			return "方案 v1", "sid-design", nil
+		case strings.Contains(req.Prompt, "独立挑刺"):
+			return "风险点 A", "sid-agy", nil
+		case strings.Contains(req.Prompt, "综合汇总"):
+			return "汇总结果: [" + req.Prompt + "]", "sid-sum", nil
+		case strings.Contains(req.Prompt, "落地写代码"):
+			return "代码已提交", "sid-impl", nil
+		default:
+			return "ok", "sid-other", nil
+		}
+	}
+
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir, fake)
+	require.NoError(t, err)
+
+	// Complex graph:
+	//   design (codex)  \
+	//                    +--> summary (codex) --> human_gate --(通过)--> implement (codex)
+	//   critique (agy)  /                            |
+	//       ^                                        +--(打回重做方案, loop)--> design
+	//       +------------------(打回重新挑刺, loop)---+
+	_, _, err = eng.SaveSessionGraph("complex-loop", SessionGraph{
+		Title: "复杂并行加多回边循环测试",
+		Nodes: []NodeSpec{
+			{ID: "design", Name: "Codex 方案", Kind: NodeKindAgent, Harness: "codex", Effort: "high", Prompt: "做方案设计"},
+			{ID: "critique", Name: "AGY 挑刺", Kind: NodeKindAgent, Harness: "agy", Effort: "high", Prompt: "独立挑刺"},
+			{ID: "summary", Name: "汇总节点", Kind: NodeKindAgent, Harness: "codex", Effort: "medium", Prompt: "综合汇总"},
+			{ID: "human_gate", Name: "人工决策", Kind: NodeKindHuman},
+			{ID: "implement", Name: "落地实现", Kind: NodeKindAgent, Harness: "codex", Effort: "xhigh", Prompt: "落地写代码"},
+		},
+		Edges: []EdgeSpec{
+			{From: "design", To: "summary"},
+			{From: "critique", To: "summary"},
+			{From: "summary", To: "human_gate"},
+			{From: "human_gate", To: "implement", Label: "通过进入实现"},
+			{From: "human_gate", To: "design", Label: "打回重做方案"},
+			{From: "human_gate", To: "critique", Label: "打回重新挑刺"},
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Start run -> design & critique run in parallel -> summary auto-reads BOTH -> pauses at human_gate!
+	_, err = eng.StartRun("complex-loop", "", false)
+	require.NoError(t, err)
+
+	st := waitForStatus(t, eng, "complex-loop", RunStatusWaitingHuman)
+	assert.Equal(t, []string{"human_gate"}, st.WaitingNodes)
+	assert.Contains(t, st.NodeStates["summary"].LatestOutput, "方案 v1")
+	assert.Contains(t, st.NodeStates["summary"].LatestOutput, "风险点 A")
+
+	// 2. Human chooses loop back-edge -> design with feedback "加上缓存策略"
+	_, err = eng.SubmitHumanDecision("complex-loop", "human_gate", HumanDecisionRequest{
+		Input:       "加上缓存策略",
+		NextNodeIDs: []string{"design"},
+	})
+	require.NoError(t, err)
+
+	// design resumes its CLI session ("sid-design"), produces v2 -> summary runs with v2 +风险点 A -> pauses at human_gate again!
+	st = waitForStatus(t, eng, "complex-loop", RunStatusWaitingHuman)
+	assert.Equal(t, 2, st.NodeStates["design"].Iterations)
+	assert.Equal(t, "方案 v2（已采纳人类反馈）", st.NodeStates["design"].LatestOutput)
+	assert.Contains(t, st.NodeStates["summary"].LatestOutput, "方案 v2（已采纳人类反馈）")
+
+	// Verify design received human's feedback automatically AND resumed "sid-design"
+	fake.mu.Lock()
+	var resumedDesignCall *AgentExecRequest
+	for i := range fake.calls {
+		if fake.calls[i].PrevSessionID == "sid-design" {
+			resumedDesignCall = &fake.calls[i]
+		}
+	}
+	fake.mu.Unlock()
+	require.NotNil(t, resumedDesignCall)
+	assert.Contains(t, resumedDesignCall.Prompt, "加上缓存策略")
+
+	// 3. Human approves -> forward edge to implement -> implement auto-reads human's instruction!
+	_, err = eng.SubmitHumanDecision("complex-loop", "human_gate", HumanDecisionRequest{
+		Input:       "方案可以，注意单元测试覆盖",
+		NextNodeIDs: []string{"implement"},
+	})
+	require.NoError(t, err)
+
+	st = waitForStatus(t, eng, "complex-loop", RunStatusSucceeded)
+	assert.Equal(t, "代码已提交", st.NodeStates["implement"].LatestOutput)
+	assert.Contains(t, st.NodeStates["implement"].History[0].HandoffIn, "方案可以，注意单元测试覆盖")
+}
+
+func TestAutomatedAgentToAgentLoopWithMaxLoops(t *testing.T) {
+	dir := t.TempDir()
+	coderRound := 0
+	fake := &fakeCLI{}
+	fake.fn = func(_ int, req AgentExecRequest) (string, string, error) {
+		if req.Harness == "codex" {
+			coderRound++
+			return fmt.Sprintf("代码草稿 #%d", coderRound), "sid-coder", nil
+		}
+		// AGY reviewer: rejects round 1 -> loops back to coder; approves round 2 -> done!
+		if strings.Contains(req.Prompt, "代码草稿 #1") {
+			return "发现边界 bug，打回修复\n[[NEXT: coder]]", "sid-reviewer", nil
+		}
+		return "检查通过\n[[NEXT: finish]]", "sid-reviewer", nil
+	}
+
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir, fake)
+	require.NoError(t, err)
+
+	_, _, err = eng.SaveSessionGraph("auto-loop", SessionGraph{
+		Title: "Agent 自动循环审校",
+		Nodes: []NodeSpec{
+			{ID: "coder", Name: "Codex 实现", Kind: NodeKindAgent, Harness: "codex", Prompt: "实现功能"},
+			{ID: "reviewer", Name: "AGY 审查", Kind: NodeKindAgent, Harness: "agy", Prompt: "严格审查"},
+			{ID: "finish", Name: "收尾命令", Kind: NodeKindShell, Prompt: "echo done"},
+		},
+		Edges: []EdgeSpec{
+			{From: "coder", To: "reviewer"},
+			{From: "reviewer", To: "coder", Label: "需要修复", MaxLoops: 3},
+			{From: "reviewer", To: "finish", Label: "审查通过"},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = eng.StartRun("auto-loop", "", false)
+	require.NoError(t, err)
+
+	st := waitForStatus(t, eng, "auto-loop", RunStatusSucceeded)
+	assert.Equal(t, 2, st.NodeStates["coder"].Iterations)
+	assert.Equal(t, 2, st.NodeStates["reviewer"].Iterations)
+	assert.Equal(t, "检查通过", st.NodeStates["reviewer"].LatestOutput)
+	assert.Equal(t, 1, st.NodeStates["finish"].Iterations)
+}

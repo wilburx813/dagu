@@ -32,16 +32,6 @@ export interface LocalHarnessesResponse {
   harnesses: LocalHarnessInfo[];
 }
 
-export interface CreateSessionRequest {
-  title?: string;
-  workingDir?: string;
-}
-
-export interface CreateSessionResponse {
-  fileName: string;
-  title: string;
-}
-
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -72,16 +62,6 @@ export function useLocalHarnesses() {
       dedupingInterval: 60_000,
     }
   );
-}
-
-export async function createLocalSession(
-  req: CreateSessionRequest
-): Promise<CreateSessionResponse> {
-  const apiURL = resolveApiURL();
-  return fetchJSON<CreateSessionResponse>(`${apiURL}/local-sessions`, {
-    method: 'POST',
-    body: JSON.stringify(req),
-  });
 }
 
 export const EFFORT_LABELS: Record<string, string> = {

@@ -269,8 +269,6 @@ func (e *Engine) DeleteSession(rawID string) error {
 		return err
 	}
 	e.StopRun(id)
-	st, _ := e.LoadRunState(id)
-	killAllFlowTmuxSessions(id, st)
 	_ = os.Remove(e.sessionFilePath(id))
 	_ = os.Remove(filepath.Join(e.sessionsDir, id+".yml"))
 	_ = os.Remove(e.runStateFilePath(id))
@@ -398,7 +396,6 @@ func (e *Engine) MountRoutes(r chi.Router) {
 	r.Get("/events", e.handleSSE)
 	r.Get("/fs-list", e.handleListLocalFS)
 	r.Get("/cli-sessions", e.handleListCLISessions)
-	r.Get("/pty", e.handleAgentResumePTY)
 
 	r.Get("/presets/nodes", e.handleListNodePresets)
 	r.Post("/presets/nodes", e.handleUpsertNodePreset)
@@ -565,8 +562,6 @@ func (e *Engine) handleResetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.StopRun(id)
-	st, _ := e.LoadRunState(id)
-	killAllFlowTmuxSessions(id, st)
 	_ = os.Remove(e.runStateFilePath(id))
 	e.broadcast(SSEEvent{Type: "run_updated", SessionID: id})
 	writeHTTPJSON(w, http.StatusOK, map[string]any{"ok": true})

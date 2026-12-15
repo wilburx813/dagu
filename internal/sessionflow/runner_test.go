@@ -29,7 +29,7 @@ func (f *fakeCLI) RunAgent(_ context.Context, req AgentExecRequest) (string, str
 	f.mu.Unlock()
 	reply, sid, err := fn(idx, req)
 	if req.OnProgress != nil && sid != "" {
-		req.OnProgress(sid, req.TmuxSession)
+		req.OnProgress(sid)
 	}
 	return reply, sid, "", err
 }
@@ -328,42 +328,6 @@ func TestStreamAgentJSONOutputAndPreboundSession(t *testing.T) {
 	require.NoError(t, err)
 	waitForStatus(t, eng, "prebound", RunStatusSucceeded)
 	assert.Equal(t, "01a27891-existing", gotPrevSID)
-}
-
-func TestTmuxTurnCompletionParsersAndNaming(t *testing.T) {
-	// 1. TmuxSessionName must never contain '.' or ':' and must distinguish a-b vs a_b
-	name1 := TmuxSessionName("mr3.gpu-profile", "agy-impl")
-	name2 := TmuxSessionName("mr3_gpu_profile", "agy_impl")
-	assert.True(t, safeTmuxNameRe.MatchString(name1))
-	assert.NotEqual(t, name1, name2)
-
-	// 2. AGY turn completion waits for background tasks unless IsDaemon: true
-	agyLines := []string{
-		`{"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>开始修复</USER_REQUEST>"}`,
-		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest"}}]}`,
-		`{"type":"GENERIC","status":"RUNNING","content":"Created At: now\nTool is running as a background task with task id: conv1/task-7\n"}`,
-		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"正在等待后台 pytest 完成…","tool_calls":[]}`,
-	}
-	st := inspectAgyTurnLines(agyLines)
-	assert.False(t, st.done, "must not treat mid-turn background wait as final completion")
-
-	agyLines = append(agyLines,
-		`{"type":"SYSTEM_MESSAGE","status":"DONE","content":"Task id \"conv1/task-7\" finished with result: PASS"}`,
-		`{"type":"PLANNER_RESPONSE","status":"DONE","content":"全部单测通过，已提交修复。","tool_calls":[]}`,
-	)
-	st = inspectAgyTurnLines(agyLines)
-	assert.True(t, st.done)
-	assert.Equal(t, "全部单测通过，已提交修复。", st.reply)
-
-	// 3. Codex turn completion detects task_complete and extracts last_agent_message
-	cdxLines := []string{
-		`{"type":"event_msg","payload":{"type":"task_started"}}`,
-		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"中间说明"}]}}`,
-		`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Review 通过 [[NEXT: human_gate]]"}}`,
-	}
-	cst := inspectCodexTurnLines(cdxLines)
-	assert.True(t, cst.done)
-	assert.Equal(t, "Review 通过 [[NEXT: human_gate]]", cst.reply)
 }
 
 func TestStandaloneSingleNodeRunDoesNotDisturbMainFlow(t *testing.T) {

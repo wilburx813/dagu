@@ -38,16 +38,14 @@ type AgentExecRequest struct {
 	Effort        string
 	Sandbox       string
 	PrevSessionID string
-	TmuxSession   string
 	Prompt        string
 	WorkDir       string
-	OnProgress    func(cliSessionID, tmuxSession string)
+	OnProgress    func(cliSessionID string)
 }
 
 type nodeProgressMsg struct {
 	nodeID       string
 	cliSessionID string
-	tmuxSession  string
 }
 
 type pendingActivation struct {
@@ -357,7 +355,6 @@ func (e *Engine) StopRun(sessionID string) {
 		h.cancel()
 	}
 	if st, err := e.LoadRunState(sessionID); err == nil && st != nil {
-		tmuxBin := resolveLocalBin("tmux")
 		if st.Status == RunStatusRunning || st.Status == RunStatusWaitingHuman {
 			st.Status = RunStatusStopped
 			st.ActiveNodes = []string{}
@@ -365,9 +362,6 @@ func (e *Engine) StopRun(sessionID string) {
 			st.FinishedAt = time.Now().Format(time.RFC3339)
 			st.UpdatedAt = st.FinishedAt
 			for _, ns := range st.NodeStates {
-				if ns.Status == RunStatusRunning && ns.TmuxSession != "" {
-					killTmuxSession(tmuxBin, ns.TmuxSession)
-				}
 				if ns.Status == RunStatusRunning || ns.Status == RunStatusWaitingHuman {
 					ns.Status = RunStatusStopped
 				}
@@ -557,12 +551,6 @@ func (e *Engine) runCoordinator(
 				ns.LatestError = ""
 				ns.PendingFrom = slices.Clone(act.triggeredBy)
 
-				tmuxSess := ""
-				if node.Kind == NodeKindAgent && resolveLocalBin("tmux") != "" {
-					tmuxSess = TmuxSessionName(sessionID, nodeID)
-					ns.TmuxSession = tmuxSess
-				}
-
 				workDir := strings.TrimSpace(graph.WorkingDir)
 				if workDir == "" {
 					workDir = e.defaultCwd
@@ -589,7 +577,7 @@ func (e *Engine) runCoordinator(
 				isStandalone := act.standalone
 				startedAt := time.Now().Format(time.RFC3339)
 
-				go func(n NodeSpec, wd, pSID, tSess, prompt, hIn, sAt string, trigs []string, standaloneTurn bool) {
+				go func(n NodeSpec, wd, pSID, prompt, hIn, sAt string, trigs []string, standaloneTurn bool) {
 					if n.Kind == NodeKindShell {
 						out, code, runErr := e.cli.RunShell(ctx, n.Prompt, wd, hIn)
 						doneC <- nodeDoneMsg{
@@ -610,15 +598,13 @@ func (e *Engine) runCoordinator(
 						Effort:        n.Effort,
 						Sandbox:       n.Sandbox,
 						PrevSessionID: pSID,
-						TmuxSession:   tSess,
 						Prompt:        prompt,
 						WorkDir:       wd,
-						OnProgress: func(sid, tmSess string) {
+						OnProgress: func(sid string) {
 							select {
 							case progressC <- nodeProgressMsg{
 								nodeID:       n.ID,
 								cliSessionID: sid,
-								tmuxSession:  tmSess,
 							}:
 							default:
 							}
@@ -635,7 +621,7 @@ func (e *Engine) runCoordinator(
 						triggeredBy:  trigs,
 						standalone:   standaloneTurn,
 					}
-				}(node, workDir, prevSID, tmuxSess, fullPrompt, recordedIn, startedAt, trigCopy, isStandalone)
+				}(node, workDir, prevSID, fullPrompt, recordedIn, startedAt, trigCopy, isStandalone)
 			}
 		}
 		return nil
@@ -671,16 +657,8 @@ func (e *Engine) runCoordinator(
 			if ns == nil {
 				continue
 			}
-			changed := false
 			if pMsg.cliSessionID != "" && ns.CLISessionID != pMsg.cliSessionID {
 				ns.CLISessionID = pMsg.cliSessionID
-				changed = true
-			}
-			if pMsg.tmuxSession != "" && ns.TmuxSession != pMsg.tmuxSession {
-				ns.TmuxSession = pMsg.tmuxSession
-				changed = true
-			}
-			if changed {
 				syncSlicesAndPersist()
 			}
 
@@ -1357,12 +1335,6 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		_ = os.MkdirAll(req.WorkDir, 0o750)
 	}
 
-	// Primary path: run inside a persistent tmux interactive TUI session (`agy -i` / `codex`)
-	// so the user can attach directly into the real running TUI from browser xterm.js or VS Code terminal.
-	if tmuxBin := resolveLocalBin("tmux"); tmuxBin != "" {
-		return runAgentInTmux(ctx, tmuxBin, bin, harnessName, req)
-	}
-
 	var (
 		args  []string
 		stdin string
@@ -1430,11 +1402,7 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		return "", "", "", startErr
 	}
 
-	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, func(cliSID string) {
-		if req.OnProgress != nil {
-			req.OnProgress(cliSID, req.TmuxSession)
-		}
-	})
+	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, req.OnProgress)
 	runErr := cmd.Wait()
 
 	// If resuming an expired/non-existent session failed before producing a reply, retry once as a fresh session.

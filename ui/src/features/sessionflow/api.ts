@@ -97,7 +97,6 @@ export interface NodeRunState {
   status: RunStatus;
   iterations: number;
   cliSessionId?: string;
-  tmuxSession?: string;
   latestOutput?: string;
   latestLog?: string;
   latestError?: string;
@@ -460,31 +459,20 @@ export function useLocalCLISessions(harness?: string) {
 
 export function buildResumeShellCommand(
   harness: string | undefined,
-  opts: {
-    cliSessionId?: string;
-    tmuxSession?: string;
-    workingDir?: string;
-  }
+  cliSessionId?: string,
+  workingDir?: string
 ): string {
+  if (!cliSessionId) return '';
   const h = (harness || 'codex').toLowerCase();
-  let fallback = '';
-  if (opts.cliSessionId) {
-    const cliCmd =
-      h === 'agy'
-        ? `agy --dangerously-skip-permissions -r '${opts.cliSessionId}'`
-        : `codex resume --dangerously-bypass-approvals-and-sandbox '${opts.cliSessionId}'`;
-    if (opts.workingDir?.trim()) {
-      const escapedDir = opts.workingDir.trim().replace(/'/g, `'\\''`);
-      fallback = `cd '${escapedDir}' && ${cliCmd}`;
-    } else {
-      fallback = cliCmd;
-    }
+  const cliCmd =
+    h === 'agy'
+      ? `agy --dangerously-skip-permissions -r '${cliSessionId}'`
+      : `codex resume --dangerously-bypass-approvals-and-sandbox '${cliSessionId}'`;
+  if (workingDir?.trim()) {
+    const escapedDir = workingDir.trim().replace(/'/g, `'\\''`);
+    return `cd '${escapedDir}' && ${cliCmd}`;
   }
-  if (opts.tmuxSession) {
-    const attachCmd = `tmux -L dagu attach -t '${opts.tmuxSession}'`;
-    return fallback ? `${attachCmd} 2>/dev/null || (${fallback})` : attachCmd;
-  }
-  return fallback;
+  return cliCmd;
 }
 
 export async function startSessionFlowRun(

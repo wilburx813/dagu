@@ -76,7 +76,6 @@ import {
   type RunStatus,
   type SessionGraph,
 } from './api';
-import { AgentResumeModal } from './AgentResumeModal';
 import {
   buildEdgeGeometry,
   computeAutoLayout,
@@ -176,11 +175,6 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlModalOpen, setYamlModalOpen] = useState(false);
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
-  const [resumeTarget, setResumeTarget] = useState<{
-    nodeId: string;
-    nodeName: string;
-    harness: string;
-  } | null>(null);
 
   // Unified left shelf: 'contexts' (资料便签) | 'presets' (预制节点) | null
   const [leftShelf, setLeftShelf] = useState<LeftShelfMode>(null);
@@ -2056,13 +2050,6 @@ export default function SessionCanvasPage(): React.ReactElement {
                 : contextNotes.filter(
                     (c) => Boolean(c.global) || node.contexts?.includes(c.id)
                   );
-              const effectiveSid = !isHuman
-                ? ns?.cliSessionId || node.sessionId
-                : undefined;
-              const canOpenTerminal =
-                !isTemplateMode &&
-                !isHuman &&
-                Boolean(ns?.tmuxSession || effectiveSid);
 
               return (
                 <div
@@ -2072,16 +2059,6 @@ export default function SessionCanvasPage(): React.ReactElement {
                     top: `${node.y ?? 120}px`,
                     width: `${NODE_WIDTH}px`,
                     minHeight: `${NODE_HEIGHT}px`,
-                  }}
-                  onDoubleClick={(e) => {
-                    if (canOpenTerminal) {
-                      e.stopPropagation();
-                      setResumeTarget({
-                        nodeId: node.id,
-                        nodeName: node.name,
-                        harness: node.harness || 'codex',
-                      });
-                    }
                   }}
                   onMouseDown={(e) => {
                     e.stopPropagation();
@@ -2496,86 +2473,55 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   )}
 
-                  {/* 1.5 Direct Native Interactive Terminal & CLI Session Binding Box */}
+                  {/* 1.5 Copyable TUI Command & CLI Session Binding Box */}
                   {!isTemplateMode &&
                     selectedNode.kind !== 'human' &&
                     (() => {
                       const activeSid =
                         selectedNodeRun?.cliSessionId || selectedNode.sessionId;
-                      const activeTmux = selectedNodeRun?.tmuxSession;
-                      const canEnter = Boolean(activeTmux || activeSid);
+                      const tuiCmd = buildResumeShellCommand(
+                        selectedNode.harness,
+                        activeSid,
+                        graph.workingDir
+                      );
                       const recentSessions =
                         localCLISessionsData?.sessions ?? [];
                       return (
-                        <div
-                          className={cn(
-                            'space-y-2 rounded-xl border p-2.5',
-                            selectedNodeRun?.status === 'running'
-                              ? 'border-blue-500/50 bg-blue-500/8'
-                              : 'border-border bg-muted/20'
-                          )}
-                        >
+                        <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-2.5">
                           <div className="flex items-center justify-between gap-1">
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-foreground">
                               <SquareTerminal
                                 size={13}
                                 className="text-primary"
                               />
-                              原生交互终端 (TUI)
+                              CLI 会话与 TUI 命令
                             </span>
-                            {selectedNodeRun?.status === 'running' && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                                <Loader2 size={10} className="animate-spin" />
-                                运行中可直连
-                              </span>
-                            )}
-                          </div>
-
-                          {canEnter && (
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                type="button"
-                                size="sm"
-                                onClick={() =>
-                                  setResumeTarget({
-                                    nodeId: selectedNode.id,
-                                    nodeName: selectedNode.name,
-                                    harness: selectedNode.harness || 'codex',
-                                  })
-                                }
-                                className="h-7 flex-1 text-xs"
-                              >
-                                <SquareTerminal size={12} className="mr-1.5" />
-                                直接进入交互终端
-                              </Button>
+                            {tuiCmd && (
                               <button
                                 type="button"
-                                title="复制终端直连命令（可在 VS Code 终端粘贴进入同一画面）"
+                                title={tuiCmd}
                                 onClick={async () => {
-                                  const cmd = buildResumeShellCommand(
-                                    selectedNode.harness,
-                                    {
-                                      cliSessionId: activeSid,
-                                      tmuxSession: activeTmux,
-                                      workingDir: graph.workingDir,
-                                    }
-                                  );
-                                  if (!cmd) return;
                                   try {
-                                    await navigator.clipboard.writeText(cmd);
-                                    showToast('已复制终端直连命令', {
+                                    await navigator.clipboard.writeText(tuiCmd);
+                                    showToast('已复制 TUI 命令', {
                                       variant: 'info',
                                     });
                                   } catch {
-                                    showToast(cmd, { variant: 'info' });
+                                    showToast(tuiCmd, { variant: 'info' });
                                   }
                                 }}
-                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] text-foreground hover:bg-muted"
+                                className="inline-flex h-6 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 text-[11px] font-medium text-primary hover:bg-primary/20"
                               >
                                 <Copy size={11} />
-                                复制命令
+                                复制 TUI 命令
                               </button>
-                            </div>
+                            )}
+                          </div>
+
+                          {tuiCmd && (
+                            <code className="block truncate rounded border border-border bg-background px-2 py-1 font-mono text-[10px] text-muted-foreground">
+                              {tuiCmd}
+                            </code>
                           )}
 
                           <div className="space-y-1">
@@ -3403,28 +3349,6 @@ export default function SessionCanvasPage(): React.ReactElement {
           </form>
         </div>
       )}
-
-      {/* Direct Interactive Agent Terminal Modal (tmux-backed native TUI) */}
-      {resumeTarget &&
-        (() => {
-          const targetNodeSpec = nodeMap.get(resumeTarget.nodeId);
-          const targetRunState = runState?.nodeStates?.[resumeTarget.nodeId];
-          const targetSid =
-            targetRunState?.cliSessionId || targetNodeSpec?.sessionId;
-          return (
-            <AgentResumeModal
-              flowSessionId={graph.id}
-              nodeId={resumeTarget.nodeId}
-              nodeName={resumeTarget.nodeName}
-              harness={resumeTarget.harness}
-              cliSessionId={targetSid}
-              tmuxSession={targetRunState?.tmuxSession}
-              workingDir={graph.workingDir}
-              isRunning={targetRunState?.status === 'running'}
-              onClose={() => setResumeTarget(null)}
-            />
-          );
-        })()}
 
       {/* Lightweight YAML Editor Modal */}
       {yamlModalOpen && (

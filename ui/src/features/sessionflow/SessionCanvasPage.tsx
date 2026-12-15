@@ -2478,7 +2478,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     selectedNode.kind !== 'human' &&
                     (() => {
                       const activeSid =
-                        selectedNodeRun?.cliSessionId || selectedNode.sessionId;
+                        selectedNode.sessionId || selectedNodeRun?.cliSessionId;
                       const tuiCmd = buildResumeShellCommand(
                         selectedNode.harness,
                         activeSid,

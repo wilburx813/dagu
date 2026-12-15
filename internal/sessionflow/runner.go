@@ -556,9 +556,9 @@ func (e *Engine) runCoordinator(
 					workDir = e.defaultCwd
 				}
 				prevSID := ns.CLISessionID
-				if prevSID == "" && strings.TrimSpace(node.SessionID) != "" {
-					prevSID = strings.TrimSpace(node.SessionID)
-					ns.CLISessionID = prevSID
+				if explicitSID := strings.TrimSpace(node.SessionID); explicitSID != "" {
+					prevSID = explicitSID
+					ns.CLISessionID = explicitSID
 				}
 				alreadyRanInSession := ns.Iterations > 0 && prevSID != ""
 
@@ -1404,13 +1404,6 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 
 	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, req.OnProgress)
 	runErr := cmd.Wait()
-
-	// If resuming an expired/non-existent session failed before producing a reply, retry once as a fresh session.
-	if runErr != nil && req.PrevSessionID != "" && reply == "" && ctx.Err() == nil {
-		freshReq := req
-		freshReq.PrevSessionID = ""
-		return (defaultCLIExecutor{}).RunAgent(ctx, freshReq)
-	}
 	if runErr != nil {
 		errDetail := strings.TrimSpace(stderrBuf.String())
 		if errDetail == "" {

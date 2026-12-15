@@ -257,22 +257,8 @@ func (e *Engine) CreateSession(title, workingDir, templateID string) (*SessionGr
 				X:       120,
 				Y:       180,
 			},
-			{
-				ID:     "human_1",
-				Name:   "人类节点",
-				Kind:   NodeKindHuman,
-				Prompt: "",
-				X:      440,
-				Y:      180,
-			},
 		},
-		Edges: []EdgeSpec{
-			{
-				ID:   "step_1->human_1",
-				From: "step_1",
-				To:   "human_1",
-			},
-		},
+		Edges: []EdgeSpec{},
 	}
 	return e.SaveSessionGraph(id, starter)
 }
@@ -431,6 +417,7 @@ func (e *Engine) MountRoutes(r chi.Router) {
 		r.Put("/", e.handlePutSession)
 		r.Delete("/", e.handleDeleteSession)
 		r.Post("/start", e.handleStartRun)
+		r.Post("/nodes/{nodeId}/run", e.handleRunSingleNode)
 		r.Post("/stop", e.handleStopRun)
 		r.Post("/reset", e.handleResetRun)
 		r.Post("/human/{nodeId}", e.handleHumanDecision)
@@ -546,6 +533,17 @@ func (e *Engine) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	st, err := e.StartRun(id, strings.TrimSpace(body.FromNodeID), body.KeepState)
+	if err != nil {
+		writeHTTPErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"runState": st})
+}
+
+func (e *Engine) handleRunSingleNode(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	nodeID := strings.TrimSpace(chi.URLParam(r, "nodeId"))
+	st, err := e.RunSingleNode(id, nodeID)
 	if err != nil {
 		writeHTTPErr(w, http.StatusBadRequest, err)
 		return

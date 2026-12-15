@@ -53,6 +53,7 @@ type nodeProgressMsg struct {
 type pendingActivation struct {
 	triggeredBy []string
 	viaLoop     bool
+	standalone  bool
 }
 
 type nodeDoneMsg struct {
@@ -65,11 +66,19 @@ type nodeDoneMsg struct {
 	startedAt    string
 	handoffIn    string
 	triggeredBy  []string
+	standalone   bool
+}
+
+type injectNodeMsg struct {
+	nodeID     string
+	standalone bool
+	replyErr   chan error
 }
 
 type activeRunHandle struct {
-	cancel context.CancelFunc
-	humanC chan humanDecisionMsg
+	cancel  context.CancelFunc
+	humanC  chan humanDecisionMsg
+	injectC chan injectNodeMsg
 }
 
 type humanDecisionMsg struct {
@@ -241,13 +250,96 @@ func (e *Engine) StartRun(sessionID, fromNodeID string, keepState bool) (*RunSta
 
 	ctx, cancel := context.WithCancel(context.Background())
 	humanC := make(chan humanDecisionMsg)
-	handle := &activeRunHandle{cancel: cancel, humanC: humanC}
+	injectC := make(chan injectNodeMsg)
+	handle := &activeRunHandle{cancel: cancel, humanC: humanC, injectC: injectC}
 
 	e.mu.Lock()
 	e.activeRuns[sessionID] = handle
 	e.mu.Unlock()
 
 	go e.runCoordinator(ctx, sessionID, state, initialReady, humanC, handle)
+	e.broadcast(SSEEvent{Type: "run_updated", SessionID: sessionID})
+	return state, nil
+}
+
+// RunSingleNode runs a single Agent/Shell node for one standalone turn without
+// stopping active/waiting nodes, without injecting upstream handoff, and without
+// triggering downstream edges when it finishes.
+func (e *Engine) RunSingleNode(sessionID, nodeID string) (*RunState, error) {
+	graph, _, err := e.LoadSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	node, ok := findNode(graph, nodeID)
+	if !ok {
+		return nil, fmt.Errorf("节点 %q 不存在", nodeID)
+	}
+	if node.Kind == NodeKindHuman {
+		return nil, fmt.Errorf("人类节点不支持独立执行")
+	}
+
+	e.mu.Lock()
+	h := e.activeRuns[sessionID]
+	e.mu.Unlock()
+
+	if h != nil && h.injectC != nil {
+		replyErr := make(chan error, 1)
+		select {
+		case h.injectC <- injectNodeMsg{nodeID: nodeID, standalone: true, replyErr: replyErr}:
+			if err := <-replyErr; err != nil {
+				return nil, err
+			}
+			return e.LoadRunState(sessionID)
+		case <-time.After(3 * time.Second):
+		}
+	}
+
+	state, _ := e.LoadRunState(sessionID)
+	now := time.Now().Format(time.RFC3339)
+	if state == nil {
+		state = &RunState{
+			RunID:      fmt.Sprintf("run-%d", time.Now().UnixMilli()),
+			SessionID:  sessionID,
+			StartedAt:  now,
+			NodeStates: make(map[string]*NodeRunState, len(graph.Nodes)),
+			EdgeCounts: make(map[string]int),
+		}
+	}
+	if state.NodeStates == nil {
+		state.NodeStates = make(map[string]*NodeRunState, len(graph.Nodes))
+	}
+	if state.EdgeCounts == nil {
+		state.EdgeCounts = make(map[string]int)
+	}
+	for _, n := range graph.Nodes {
+		if _, exists := state.NodeStates[n.ID]; !exists {
+			state.NodeStates[n.ID] = &NodeRunState{
+				NodeID: n.ID,
+				Status: RunStatusIdle,
+			}
+		}
+	}
+	state.Status = RunStatusRunning
+	state.FinishedAt = ""
+	state.Error = ""
+	state.UpdatedAt = now
+	if err := e.saveRunState(state); err != nil {
+		return nil, err
+	}
+
+	initialReady := map[string]*pendingActivation{
+		nodeID: {viaLoop: true, standalone: true},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	humanC := make(chan humanDecisionMsg)
+	injectC := make(chan injectNodeMsg)
+	newHandle := &activeRunHandle{cancel: cancel, humanC: humanC, injectC: injectC}
+
+	e.mu.Lock()
+	e.activeRuns[sessionID] = newHandle
+	e.mu.Unlock()
+
+	go e.runCoordinator(ctx, sessionID, state, initialReady, humanC, newHandle)
 	e.broadcast(SSEEvent{Type: "run_updated", SessionID: sessionID})
 	return state, nil
 }
@@ -350,7 +442,8 @@ func (e *Engine) SubmitHumanDecision(sessionID, nodeID string, req HumanDecision
 
 	ctx, cancel := context.WithCancel(context.Background())
 	humanC := make(chan humanDecisionMsg)
-	newHandle := &activeRunHandle{cancel: cancel, humanC: humanC}
+	injectC := make(chan injectNodeMsg)
+	newHandle := &activeRunHandle{cancel: cancel, humanC: humanC, injectC: injectC}
 	e.mu.Lock()
 	e.activeRuns[sessionID] = newHandle
 	e.mu.Unlock()
@@ -477,16 +570,24 @@ func (e *Engine) runCoordinator(
 					prevSID = strings.TrimSpace(node.SessionID)
 					ns.CLISessionID = prevSID
 				}
-				round := ns.Iterations + 1
-				contextNotesText := buildAttachedContextNotes(graph, node)
-				handoffText := buildHandoffContext(graph, state, node, act.triggeredBy)
-				outEdges := outgoingEdges(graph, nodeID)
-				fullPrompt := composeAgentPrompt(node, round, prevSID != "", contextNotesText, handoffText, outEdges)
+				alreadyRanInSession := ns.Iterations > 0 && prevSID != ""
+
+				var contextNotesText, handoffText string
+				var outEdges []EdgeSpec
+				if !alreadyRanInSession {
+					contextNotesText = buildAttachedContextNotes(graph, node)
+				}
+				if !act.standalone {
+					handoffText = buildHandoffContext(graph, state, node, act.triggeredBy, act.viaLoop)
+					outEdges = outgoingEdges(graph, nodeID)
+				}
+				fullPrompt := composeAgentPrompt(node, contextNotesText, handoffText, outEdges)
 				recordedIn := combineRecordedInputs(contextNotesText, handoffText)
 				trigCopy := slices.Clone(act.triggeredBy)
+				isStandalone := act.standalone
 				startedAt := time.Now().Format(time.RFC3339)
 
-				go func(n NodeSpec, wd, pSID, tSess, prompt, hIn, sAt string, trigs []string) {
+				go func(n NodeSpec, wd, pSID, tSess, prompt, hIn, sAt string, trigs []string, standaloneTurn bool) {
 					if n.Kind == NodeKindShell {
 						out, code, runErr := e.cli.RunShell(ctx, n.Prompt, wd, hIn)
 						doneC <- nodeDoneMsg{
@@ -497,6 +598,7 @@ func (e *Engine) runCoordinator(
 							startedAt:   sAt,
 							handoffIn:   hIn,
 							triggeredBy: trigs,
+							standalone:  standaloneTurn,
 						}
 						return
 					}
@@ -529,8 +631,9 @@ func (e *Engine) runCoordinator(
 						startedAt:    sAt,
 						handoffIn:    hIn,
 						triggeredBy:  trigs,
+						standalone:   standaloneTurn,
 					}
-				}(node, workDir, prevSID, tmuxSess, fullPrompt, recordedIn, startedAt, trigCopy)
+				}(node, workDir, prevSID, tmuxSess, fullPrompt, recordedIn, startedAt, trigCopy, isStandalone)
 			}
 		}
 		return nil
@@ -624,6 +727,13 @@ func (e *Engine) runCoordinator(
 					Log:         msg.logText,
 					Error:       msg.err.Error(),
 				})
+				if msg.standalone && (len(running) > 0 || len(waiting) > 0) {
+					if len(running) == 0 && len(waiting) > 0 {
+						state.Status = RunStatusWaitingHuman
+					}
+					syncSlicesAndPersist()
+					continue
+				}
 				state.Status = RunStatusFailed
 				state.Error = fmt.Sprintf("节点「%s」执行失败: %v", nodeSpec.Name, msg.err)
 				if len(running) == 0 {
@@ -637,12 +747,15 @@ func (e *Engine) runCoordinator(
 
 			ns.Status = RunStatusSucceeded
 			ns.LatestOutput = cleanOut
-			chosenEdges := selectOutgoingEdges(nodeSpec, outEdges, explicitRoute, msg.exitCode, state.EdgeCounts)
-			chosenTargets := make([]string, 0, len(chosenEdges))
-			for _, ed := range chosenEdges {
-				state.EdgeCounts[ed.ID]++
-				chosenTargets = append(chosenTargets, ed.To)
-				mergeActivation(ready, ed.To, msg.nodeID, ed.Loop)
+			var chosenTargets []string
+			if !msg.standalone {
+				chosenEdges := selectOutgoingEdges(nodeSpec, outEdges, explicitRoute, msg.exitCode, state.EdgeCounts)
+				chosenTargets = make([]string, 0, len(chosenEdges))
+				for _, ed := range chosenEdges {
+					state.EdgeCounts[ed.ID]++
+					chosenTargets = append(chosenTargets, ed.To)
+					mergeActivation(ready, ed.To, msg.nodeID, ed.Loop)
+				}
 			}
 
 			ns.History = append(ns.History, NodeTurnRecord{
@@ -745,6 +858,24 @@ func (e *Engine) runCoordinator(
 			}
 			syncSlicesAndPersist()
 			hMsg.replyErr <- nil
+
+		case injMsg := <-selfHandle.injectC:
+			if running[injMsg.nodeID] {
+				injMsg.replyErr <- fmt.Errorf("节点 %q 正在运行中", injMsg.nodeID)
+				continue
+			}
+			delete(waiting, injMsg.nodeID)
+			ready[injMsg.nodeID] = &pendingActivation{
+				viaLoop:    true,
+				standalone: injMsg.standalone,
+			}
+			state.Status = RunStatusRunning
+			if schedErr := schedule(); schedErr != nil {
+				injMsg.replyErr <- schedErr
+				continue
+			}
+			syncSlicesAndPersist()
+			injMsg.replyErr <- nil
 		}
 	}
 }
@@ -768,14 +899,22 @@ func mergeActivation(ready map[string]*pendingActivation, targetID, fromID strin
 
 func entryNodeIDs(g *SessionGraph) []string {
 	inDeg := make(map[string]int, len(g.Nodes))
+	outDeg := make(map[string]int, len(g.Nodes))
 	for _, e := range g.Edges {
+		outDeg[e.From]++
 		if !e.Loop {
 			inDeg[e.To]++
 		}
 	}
+	hasConnectedEdges := len(g.Edges) > 0
 	var out []string
 	for _, n := range g.Nodes {
 		if inDeg[n.ID] == 0 {
+			// Skip completely unlinked sidecar nodes when running a connected workflow graph;
+			// standalone nodes can be executed anytime via RunSingleNode ("独立跑").
+			if hasConnectedEdges && outDeg[n.ID] == 0 {
+				continue
+			}
 			out = append(out, n.ID)
 		}
 	}
@@ -862,57 +1001,63 @@ func canActiveReachForward(
 	return false
 }
 
-// buildHandoffContext automatically gathers the latest outputs from direct
-// upstream nodes (prioritizing the node(s) that triggered this step, such as
-// human feedback or a loop critique) so downstream nodes never need manual
-// output-variable plumbing.
-func buildHandoffContext(g *SessionGraph, st *RunState, target NodeSpec, triggeredBy []string) string {
+const humanPassPlaceholder = "（人工确认通过）"
+
+// buildHandoffContext gathers concise upstream outputs without bloated headers.
+// On targeted loop transitions, it prefers the actual trigger node(s) instead of
+// re-dumping stale outputs from unrelated incoming edges, and skips empty human
+// pass-through placeholders.
+func buildHandoffContext(g *SessionGraph, st *RunState, target NodeSpec, triggeredBy []string, viaLoop bool) string {
 	if target.IsolateContext {
 		return ""
 	}
 	seen := make(map[string]bool)
-	var orderedSources []string
+	var triggerSources []string
 	for _, tid := range triggeredBy {
 		if tid != "" && !seen[tid] {
 			seen[tid] = true
-			orderedSources = append(orderedSources, tid)
-		}
-	}
-	for _, e := range g.Edges {
-		if e.To == target.ID && !seen[e.From] {
-			seen[e.From] = true
-			orderedSources = append(orderedSources, e.From)
+			triggerSources = append(triggerSources, tid)
 		}
 	}
 
-	var sections []string
-	for _, srcID := range orderedSources {
+	collectSection := func(srcID string) (string, bool) {
 		ns := st.NodeStates[srcID]
-		if ns == nil || strings.TrimSpace(ns.LatestOutput) == "" {
-			continue
+		if ns == nil {
+			return "", false
 		}
-		srcSpec, ok := findNode(g, srcID)
+		txt := strings.TrimSpace(ns.LatestOutput)
+		if txt == "" || txt == humanPassPlaceholder {
+			return "", false
+		}
 		srcTitle := srcID
-		kindLabel := "上游节点"
-		if ok {
-			srcTitle = srcSpec.Name
-			switch srcSpec.Kind {
-			case NodeKindHuman:
-				kindLabel = "人类节点输入 / 审批意见"
-			case NodeKindAgent:
-				kindLabel = strings.ToUpper(srcSpec.Harness) + " 节点输出"
-			case NodeKindShell:
-				kindLabel = "命令节点输出"
+		if srcSpec, ok := findNode(g, srcID); ok && strings.TrimSpace(srcSpec.Name) != "" {
+			srcTitle = strings.TrimSpace(srcSpec.Name)
+		}
+		return fmt.Sprintf("[来自 %s]:\n%s", srcTitle, txt), true
+	}
+
+	var sections []string
+	for _, srcID := range triggerSources {
+		if sec, ok := collectSection(srcID); ok {
+			sections = append(sections, sec)
+		}
+	}
+
+	// On a targeted loop jump, if the trigger itself already provided substantive feedback
+	// (e.g. a reviewer's critique or explicit human instructions), don't re-dump other stale incoming edges.
+	if viaLoop && len(sections) > 0 {
+		return strings.Join(sections, "\n\n")
+	}
+
+	for _, e := range g.Edges {
+		if e.To == target.ID && !seen[e.From] {
+			seen[e.From] = true
+			if sec, ok := collectSection(e.From); ok {
+				sections = append(sections, sec)
 			}
 		}
-		isTrigger := slices.Contains(triggeredBy, srcID)
-		header := fmt.Sprintf("### 来自「%s」（%s，第 %d 轮）", srcTitle, kindLabel, ns.Iterations)
-		if isTrigger && len(orderedSources) > 1 {
-			header += " [本次触发来源]"
-		}
-		sections = append(sections, header+"\n"+strings.TrimSpace(ns.LatestOutput))
 	}
-	return strings.Join(sections, "\n\n---\n\n")
+	return strings.Join(sections, "\n\n")
 }
 
 func buildAttachedContextNotes(g *SessionGraph, target NodeSpec) string {
@@ -928,11 +1073,7 @@ func buildAttachedContextNotes(g *SessionGraph, target NodeSpec) string {
 		if body == "" {
 			continue
 		}
-		scope := "按需挂载"
-		if c.Global {
-			scope = "全局共享"
-		}
-		blocks = append(blocks, fmt.Sprintf("### [%s]（%s）\n%s", c.Title, scope, body))
+		blocks = append(blocks, fmt.Sprintf("[资料 - %s]:\n%s", c.Title, body))
 	}
 	return strings.Join(blocks, "\n\n")
 }
@@ -940,12 +1081,12 @@ func buildAttachedContextNotes(g *SessionGraph, target NodeSpec) string {
 func combineRecordedInputs(contextNotesText, handoffText string) string {
 	var parts []string
 	if contextNotesText != "" {
-		parts = append(parts, "【Session 挂载资料便签】\n"+contextNotesText)
+		parts = append(parts, contextNotesText)
 	}
 	if handoffText != "" {
-		parts = append(parts, "【上游节点交接输出】\n"+handoffText)
+		parts = append(parts, handoffText)
 	}
-	return strings.Join(parts, "\n\n================\n\n")
+	return strings.Join(parts, "\n\n")
 }
 
 func isBranchRoutingNeeded(outEdges []EdgeSpec) bool {
@@ -962,57 +1103,40 @@ func isBranchRoutingNeeded(outEdges []EdgeSpec) bool {
 
 func composeAgentPrompt(
 	node NodeSpec,
-	round int,
-	isResumedSession bool,
 	contextNotesText string,
 	handoffText string,
 	outEdges []EdgeSpec,
 ) string {
-	var sb strings.Builder
+	var parts []string
 	basePrompt := strings.TrimSpace(node.Prompt)
 
-	if isResumedSession && round > 1 {
-		fmt.Fprintf(&sb, "【第 %d 轮循环继续执行】请基于当前会话上下文与下方最新交接输入继续推进任务。\n", round)
-		if basePrompt != "" {
-			fmt.Fprintf(&sb, "本节点职责：%s\n", basePrompt)
-		}
-	} else {
-		if basePrompt != "" {
-			sb.WriteString(basePrompt)
-			sb.WriteString("\n")
-		} else {
-			fmt.Fprintf(&sb, "请执行节点「%s」的任务并直接输出结果。\n", node.Name)
-		}
+	if basePrompt != "" {
+		parts = append(parts, basePrompt)
+	} else if handoffText == "" {
+		parts = append(parts, fmt.Sprintf("执行「%s」", node.Name))
 	}
 
 	if contextNotesText != "" {
-		sb.WriteString("\n## Session 挂载资料便签（按需参考，若是本地路径/链接可直接读取）\n\n")
-		sb.WriteString(contextNotesText)
-		sb.WriteString("\n")
+		parts = append(parts, contextNotesText)
 	}
-
 	if handoffText != "" {
-		sb.WriteString("\n## 上游交接内容（自动读取）\n\n")
-		sb.WriteString(handoffText)
-		sb.WriteString("\n")
+		parts = append(parts, handoffText)
 	}
 
 	if isBranchRoutingNeeded(outEdges) {
-		sb.WriteString("\n---\n【下一步流转路由选择】完成你的正文输出后，请在回复的最后一行单独写明下一步流转的目标节点标记（严格从以下选项中选一个）：\n")
+		opts := make([]string, 0, len(outEdges))
 		for _, e := range outEdges {
 			desc := strings.TrimSpace(e.Label)
-			if desc == "" {
-				if e.Loop {
-					desc = "循环回跳到 " + e.To
-				} else {
-					desc = "流转到 " + e.To
-				}
+			if desc != "" {
+				opts = append(opts, fmt.Sprintf("[[NEXT: %s]] (%s)", e.To, desc))
+			} else {
+				opts = append(opts, fmt.Sprintf("[[NEXT: %s]]", e.To))
 			}
-			fmt.Fprintf(&sb, "- [[NEXT: %s]] （%s）\n", e.To, desc)
 		}
+		parts = append(parts, "完成后在末尾单独附一行下一步标记："+strings.Join(opts, " 或 "))
 	}
 
-	return strings.TrimSpace(sb.String())
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
 func stripRouteTag(raw string) (cleaned string, chosenTarget string) {

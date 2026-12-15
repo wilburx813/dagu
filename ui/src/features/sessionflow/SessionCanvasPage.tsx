@@ -53,6 +53,7 @@ import {
   deleteNodePreset,
   listLocalFS,
   resetSessionFlowRun,
+  runSingleSessionNode,
   saveSessionFlowGraph,
   saveSessionFlowYAML,
   saveSessionTemplateGraph,
@@ -445,21 +446,13 @@ export default function SessionCanvasPage(): React.ReactElement {
         y,
       };
 
-      updateGraph((prev) => {
-        const nextEdges = [...prev.edges];
-        if (anchorId && prev.nodes.some((n) => n.id === anchorId)) {
-          nextEdges.push({
-            id: `${anchorId}->${newId}`,
-            from: anchorId,
-            to: newId,
-          });
-        }
-        return {
+      updateGraph(
+        (prev) => ({
           ...prev,
           nodes: [...prev.nodes, newNode],
-          edges: nextEdges,
-        };
-      }, true);
+        }),
+        true
+      );
 
       setSelectedNodeId(newId);
       setSelectedEdgeId(null);
@@ -922,6 +915,23 @@ export default function SessionCanvasPage(): React.ReactElement {
         await flushSave(pending);
       }
       await startSessionFlowRun(sessionId, { fromNodeId, keepState });
+      await sessionQuery.mutate();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    }
+  };
+
+  const handleRunSingleNode = async (nodeId: string) => {
+    if (isTemplateMode || !sessionId || !graph) return;
+    try {
+      if (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        await flushSave(pending);
+      }
+      await runSingleSessionNode(sessionId, nodeId);
       await sessionQuery.mutate();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), {
@@ -2165,6 +2175,21 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {!isTemplateMode && !isHuman && !isNodeRunning && (
+                        <button
+                          type="button"
+                          title="独立运行此节点一轮（不读取其他节点输出，不触发下游连线，不影响当前正在运行或等待的其他节点）"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRunSingleNode(node.id);
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded border border-border bg-muted/80 px-1.5 py-0.2 text-[10px] font-semibold text-foreground transition-colors hover:bg-primary/15 hover:text-primary"
+                        >
+                          <Play size={9} />
+                          独立跑
+                        </button>
+                      )}
                       {canOpenTerminal && (
                         <button
                           type="button"
@@ -2345,19 +2370,36 @@ export default function SessionCanvasPage(): React.ReactElement {
                       <BookmarkPlus size={11} />
                       存为预制
                     </button>
-                    {!isTemplateMode && !isRunning && (
-                      <button
-                        type="button"
-                        title="保留已有上游输出，从当前节点开始运行"
-                        onClick={() =>
-                          void handleStartRun(selectedNode.id, true)
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted"
-                      >
-                        <Play size={11} />
-                        从此跑
-                      </button>
-                    )}
+                    {!isTemplateMode &&
+                      selectedNode.kind !== 'human' &&
+                      selectedNodeRun?.status !== 'running' && (
+                        <button
+                          type="button"
+                          title="仅独立运行此节点一轮（不读取其他节点输出、不触发下游连线、不打断其他运行中或等待中的节点）"
+                          onClick={() =>
+                            void handleRunSingleNode(selectedNode.id)
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/20"
+                        >
+                          <Play size={11} />
+                          独立跑
+                        </button>
+                      )}
+                    {!isTemplateMode &&
+                      !isRunning &&
+                      outgoingOfSelected.length > 0 && (
+                        <button
+                          type="button"
+                          title="保留已有上游输出，从当前节点开始按连线往后跑工作流"
+                          onClick={() =>
+                            void handleStartRun(selectedNode.id, true)
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted"
+                        >
+                          <Play size={11} />
+                          从此流转
+                        </button>
+                      )}
                     <button
                       type="button"
                       title="删除节点"

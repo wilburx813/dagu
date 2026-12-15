@@ -490,6 +490,19 @@ export async function startSessionFlowRun(
   );
 }
 
+export async function runSingleSessionNode(
+  id: string,
+  nodeId: string
+): Promise<{ runState: RunState }> {
+  const apiURL = resolveApiURL();
+  return fetchJSON(
+    `${apiURL}/sessionflow/sessions/${encodeURIComponent(id)}/nodes/${encodeURIComponent(nodeId)}/run`,
+    {
+      method: 'POST',
+    }
+  );
+}
+
 export async function stopSessionFlowRun(
   id: string
 ): Promise<{ runState: RunState }> {

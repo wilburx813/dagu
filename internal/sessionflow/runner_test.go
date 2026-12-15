@@ -125,7 +125,8 @@ func TestParallelJoinAutoHandoffAndMultiLoopHumanGraph(t *testing.T) {
 	assert.Equal(t, "方案 v2（已采纳人类反馈）", st.NodeStates["design"].LatestOutput)
 	assert.Contains(t, st.NodeStates["summary"].LatestOutput, "方案 v2（已采纳人类反馈）")
 
-	// Verify design received human's feedback automatically AND resumed "sid-design"
+	// Verify design received human's feedback automatically AND resumed "sid-design",
+	// with zero bloated multi-round wrapper headers!
 	fake.mu.Lock()
 	var resumedDesignCall *AgentExecRequest
 	for i := range fake.calls {
@@ -136,6 +137,7 @@ func TestParallelJoinAutoHandoffAndMultiLoopHumanGraph(t *testing.T) {
 	fake.mu.Unlock()
 	require.NotNil(t, resumedDesignCall)
 	assert.Contains(t, resumedDesignCall.Prompt, "加上缓存策略")
+	assert.NotContains(t, resumedDesignCall.Prompt, "【第")
 
 	// 3. Human approves -> forward edge to implement -> implement auto-reads human's instruction!
 	_, err = eng.SubmitHumanDecision("complex-loop", "human_gate", HumanDecisionRequest{
@@ -362,4 +364,51 @@ func TestTmuxTurnCompletionParsersAndNaming(t *testing.T) {
 	cst := inspectCodexTurnLines(cdxLines)
 	assert.True(t, cst.done)
 	assert.Equal(t, "Review 通过 [[NEXT: human_gate]]", cst.reply)
+}
+
+func TestStandaloneSingleNodeRunDoesNotDisturbMainFlow(t *testing.T) {
+	dir := t.TempDir()
+	var seenPrompts sync.Map
+	fake := &fakeCLI{}
+	fake.fn = func(_ int, req AgentExecRequest) (string, string, error) {
+		seenPrompts.Store(req.Harness, req.Prompt)
+		if req.Harness == "agy" {
+			return "独立 Review 报告：代码很干净", "sid-sidecar", nil
+		}
+		return "主流程输出", "sid-main", nil
+	}
+
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir, fake)
+	require.NoError(t, err)
+
+	_, _, err = eng.SaveSessionGraph("sidecar-demo", SessionGraph{
+		Title: "主流程 + 独立节点测试",
+		Nodes: []NodeSpec{
+			{ID: "main_dev", Name: "主开发", Kind: NodeKindAgent, Harness: "codex", Prompt: "写主功能"},
+			{ID: "human_gate", Name: "人类拍板", Kind: NodeKindHuman},
+			{ID: "side_review", Name: "独立审查", Kind: NodeKindAgent, Harness: "agy", Prompt: "独立看下当前改动"},
+		},
+		Edges: []EdgeSpec{
+			{From: "main_dev", To: "human_gate"},
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Start main workflow -> side_review (unlinked) must NOT auto-start!
+	_, err = eng.StartRun("sidecar-demo", "", false)
+	require.NoError(t, err)
+	st := waitForStatus(t, eng, "sidecar-demo", RunStatusWaitingHuman)
+	assert.Equal(t, 1, st.NodeStates["main_dev"].Iterations)
+	assert.Equal(t, 0, st.NodeStates["side_review"].Iterations)
+
+	// 2. Run side_review standalone while main flow is waiting at human_gate!
+	_, err = eng.RunSingleNode("sidecar-demo", "side_review")
+	require.NoError(t, err)
+	st = waitForStatus(t, eng, "sidecar-demo", RunStatusWaitingHuman)
+	assert.Equal(t, 1, st.NodeStates["side_review"].Iterations)
+	assert.Equal(t, "独立 Review 报告：代码很干净", st.NodeStates["side_review"].LatestOutput)
+	assert.Equal(t, []string{"human_gate"}, st.WaitingNodes)
+
+	gotSidePrompt, _ := seenPrompts.Load("agy")
+	assert.Equal(t, "独立看下当前改动", gotSidePrompt)
 }

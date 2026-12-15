@@ -87,7 +87,11 @@ func (e *Engine) handleAgentResumePTY(w http.ResponseWriter, r *http.Request) {
 
 	tmuxBin := resolveLocalBin("tmux")
 	targetTmux := ""
-	if safeTmuxNameRe.MatchString(rawTmux) {
+	if safeTmuxNameRe.MatchString(rawTmux) && hasTmuxSession(tmuxBin, rawTmux) {
+		targetTmux = rawTmux
+	} else if existing := e.findExistingTmuxByCLISession(tmuxBin, cliSessionID); existing != "" {
+		targetTmux = existing
+	} else if safeTmuxNameRe.MatchString(rawTmux) {
 		targetTmux = rawTmux
 	} else if flowID, err := sanitizeSessionID(rawFlowID); err == nil && rawNodeID != "" {
 		targetTmux = TmuxSessionName(flowID, rawNodeID)

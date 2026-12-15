@@ -167,6 +167,76 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func maybeAcceptFolderTrust(tmuxBin, tmuxSession string) bool {
+	tail := captureTmuxPaneTail(tmuxBin, tmuxSession, 18)
+	if (strings.Contains(tail, "Trust this folder?") && strings.Contains(tail, "Trust and continue")) ||
+		(strings.Contains(tail, "Do you trust the contents of this project?") && strings.Contains(tail, "Yes, I trust this folder")) {
+		_ = exec.Command(tmuxBin, "-L", daguTmuxSocket, "send-keys", "-t", tmuxSession, "Enter").Run() //nolint:gosec
+		return true
+	}
+	return false
+}
+
+func watchAndAcceptFolderTrust(tmuxBin, tmuxSession string) {
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(450 * time.Millisecond)
+		if !hasTmuxSession(tmuxBin, tmuxSession) {
+			return
+		}
+		if maybeAcceptFolderTrust(tmuxBin, tmuxSession) {
+			return
+		}
+	}
+}
+
+// findExistingTmuxByCLISession checks if any live `tmux -L dagu` session is
+// already hosting `cliSessionID` so opening a terminal never spawns a second
+// conflicting CLI process ("Conversation already open" / "open in another app").
+func (e *Engine) findExistingTmuxByCLISession(tmuxBin, cliSessionID string) string {
+	if tmuxBin == "" || cliSessionID == "" {
+		return ""
+	}
+	if entries, err := os.ReadDir(e.runsDir); err == nil {
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+				continue
+			}
+			raw, rErr := os.ReadFile(filepath.Join(e.runsDir, ent.Name()))
+			if rErr != nil {
+				continue
+			}
+			var st RunState
+			if json.Unmarshal(raw, &st) != nil {
+				continue
+			}
+			for _, ns := range st.NodeStates {
+				if ns != nil && ns.CLISessionID == cliSessionID && hasTmuxSession(tmuxBin, ns.TmuxSession) {
+					return ns.TmuxSession
+				}
+			}
+		}
+	}
+	resumeSess := TmuxSessionName("resume", cliSessionID)
+	if hasTmuxSession(tmuxBin, resumeSess) {
+		return resumeSess
+	}
+	out, err := exec.Command(tmuxBin, "-L", daguTmuxSocket, "list-panes", "-a", "-F", "#{session_name}|#{pane_pid}").Output() //nolint:gosec
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			sessName, pidStr, ok := strings.Cut(strings.TrimSpace(line), "|")
+			if !ok || sessName == "" || pidStr == "" {
+				continue
+			}
+			psOut, psErr := exec.Command("ps", "-p", pidStr, "-o", "command=").Output() //nolint:gosec
+			if psErr == nil && strings.Contains(string(psOut), cliSessionID) {
+				return sessName
+			}
+		}
+	}
+	return ""
+}
+
 // startInteractiveResumeTmux ensures a detached tmux session exists for an
 // existing CLI conversation (when opening Resume on a historical/external node
 // whose tmux pane is not yet running).
@@ -204,6 +274,7 @@ func startInteractiveResumeTmux(tmuxBin, tmuxSession, harness, cliSessionID, wor
 	}
 	configureTmuxServer(tmuxBin)
 	_ = exec.Command(tmuxBin, "-L", daguTmuxSocket, "set-window-option", "-t", tmuxSession, "remain-on-exit", "off").Run() //nolint:gosec
+	go watchAndAcceptFolderTrust(tmuxBin, tmuxSession)
 	return nil
 }
 
@@ -351,7 +422,7 @@ func runAgentInTmux(
 	reportedSID := cliSessionID
 	agyQuietPolls := 0
 	lastAgyTotalLines := -1
-	codexTrustAccepted := false
+	folderTrustAccepted := false
 
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
@@ -363,6 +434,13 @@ func runAgentInTmux(
 			return "", cliSessionID, "", ctx.Err()
 
 		case <-ticker.C:
+			// Auto-accept one-time folder trust dialog in both AGY and Codex TUIs for new worktrees/repos.
+			if !folderTrustAccepted && time.Since(turnStartTime) < 15*time.Second {
+				if maybeAcceptFolderTrust(tmuxBin, tmuxSession) {
+					folderTrustAccepted = true
+				}
+			}
+
 			switch harnessName {
 			case "agy":
 				if cliSessionID == "" {
@@ -403,13 +481,6 @@ func runAgentInTmux(
 				}
 
 			case "codex":
-				// Auto-accept Codex TUI's one-time "Trust this folder?" prompt in new git worktrees/repos.
-				if !codexTrustAccepted && time.Since(turnStartTime) < 15*time.Second {
-					if tail := captureTmuxPaneTail(tmuxBin, tmuxSession, 15); strings.Contains(tail, "Trust this folder?") && strings.Contains(tail, "Trust and continue") {
-						_ = exec.Command(tmuxBin, "-L", daguTmuxSocket, "send-keys", "-t", tmuxSession, "Enter").Run() //nolint:gosec
-						codexTrustAccepted = true
-					}
-				}
 				if codexRolloutPath == "" {
 					if cliSessionID != "" {
 						codexRolloutPath = findCodexRolloutByID(cliSessionID)

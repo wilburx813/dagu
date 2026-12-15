@@ -601,7 +601,11 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := e.Subscribe()
 	defer unsub()
 
-	_, _ = fmt.Fprint(w, ": connected\n\n")
+	helloRaw, _ := json.Marshal(map[string]string{
+		"type":   "hello",
+		"bootId": e.bootID,
+	})
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", helloRaw)
 	flusher.Flush()
 
 	keepalive := time.NewTicker(20 * time.Second)

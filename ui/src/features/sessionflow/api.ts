@@ -268,6 +268,8 @@ export function useNodePresets() {
   );
 }
 
+let knownServerBootId: string | null = null;
+
 export function useSessionFlowSSE(
   activeId?: string,
   mode: 'session' | 'template' = 'session'
@@ -283,7 +285,16 @@ export function useSessionFlowSSE(
         const payload = JSON.parse(ev.data) as {
           type?: string;
           sessionId?: string;
+          bootId?: string;
         };
+        if (payload.type === 'hello' && payload.bootId) {
+          if (knownServerBootId && knownServerBootId !== payload.bootId) {
+            window.location.reload();
+            return;
+          }
+          knownServerBootId = payload.bootId;
+          return;
+        }
         if (payload.type === 'presets_updated') {
           void mutate(['sessionflow-node-presets', apiURL]);
           return;

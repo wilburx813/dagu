@@ -97,6 +97,7 @@ type HumanDecisionRequest struct {
 
 // Engine manages session graph persistence, templates, node presets, live runs, and SSE notifications.
 type Engine struct {
+	bootID       string
 	sessionsDir  string
 	templatesDir string
 	presetsFile  string
@@ -134,6 +135,7 @@ func NewEngine(sessionsDir, runsDir, defaultCwd string, cli CLIExecutor) (*Engin
 		cli = defaultCLIExecutor{}
 	}
 	e := &Engine{
+		bootID:       fmt.Sprintf("%d", time.Now().UnixNano()),
 		sessionsDir:  sessionsDir,
 		templatesDir: templatesDir,
 		presetsFile:  filepath.Join(presetsDir, "nodes.yaml"),

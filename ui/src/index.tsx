@@ -1,3 +1,4 @@
+import './lib/safeStorage';
 import { createRoot } from 'react-dom/client';
 
 import { CookiesProvider } from 'react-cookie';

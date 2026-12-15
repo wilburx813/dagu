@@ -1,0 +1,58 @@
+{
+  "name": "dagu-workspace",
+  "displayName": "Dagu 任务工作台",
+  "description": "在 VS Code 标签页与分屏中内嵌打开本机多 Session AI 任务编排画布",
+  "version": "0.1.0",
+  "publisher": "ljy",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "daguWorkspace.open",
+        "title": "打开多 Session 画布",
+        "category": "任务工作台"
+      },
+      {
+        "command": "daguWorkspace.openBeside",
+        "title": "在右侧分屏打开任务画布",
+        "category": "任务工作台"
+      },
+      {
+        "command": "daguWorkspace.reload",
+        "title": "刷新任务画布",
+        "category": "任务工作台"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "daguWorkspace.open",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d"
+      }
+    ],
+    "configuration": {
+      "title": "Dagu 任务工作台",
+      "properties": {
+        "daguWorkspace.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8080",
+          "description": "本机 Dagu 任务工作台服务地址"
+        }
+      }
+    }
+  }
+}

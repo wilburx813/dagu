@@ -106,6 +106,7 @@ export default function SessionsPage(): React.ReactElement {
   const [creating, setCreating] = useState(false);
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [keyword, setKeyword] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -113,6 +114,10 @@ export default function SessionsPage(): React.ReactElement {
   }, [appBar]);
 
   useEffect(() => {
+    const cwdParam = searchParams.get('cwd')?.trim();
+    if (cwdParam) {
+      setWorkingDir((prev) => prev || cwdParam);
+    }
     if (searchParams.get('new') === '1') {
       promptInputRef.current?.focus();
       const next = new URLSearchParams(searchParams);
@@ -197,8 +202,11 @@ export default function SessionsPage(): React.ReactElement {
 
   const handleDelete = async (e: React.MouseEvent, item: DAGFile) => {
     e.stopPropagation();
-    const name = sessionDisplayTitle(item);
-    if (!window.confirm(`确定删除任务 Session「${name}」吗？`)) return;
+    if (confirmDeleteId !== item.fileName) {
+      setConfirmDeleteId(item.fileName);
+      return;
+    }
+    setConfirmDeleteId(null);
     const { error } = await client.DELETE('/dags/{fileName}', {
       params: { path: { fileName: item.fileName }, query: { remoteNode } },
     });
@@ -519,9 +527,23 @@ export default function SessionsPage(): React.ReactElement {
                       type="button"
                       title="删除该 Session"
                       onClick={(e) => void handleDelete(e, item)}
-                      className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-rose-500/10 hover:text-rose-500 group-hover:opacity-100"
+                      onBlur={() => {
+                        if (confirmDeleteId === item.fileName) {
+                          setConfirmDeleteId(null);
+                        }
+                      }}
+                      className={cn(
+                        'rounded px-1.5 py-1 text-[11px] transition-opacity',
+                        confirmDeleteId === item.fileName
+                          ? 'bg-rose-500 text-white opacity-100'
+                          : 'text-muted-foreground opacity-0 hover:bg-rose-500/10 hover:text-rose-500 group-hover:opacity-100'
+                      )}
                     >
-                      <Trash2 size={13} />
+                      {confirmDeleteId === item.fileName ? (
+                        '确认删除？'
+                      ) : (
+                        <Trash2 size={13} />
+                      )}
                     </button>
                   </div>
                 </div>

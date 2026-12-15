@@ -11,7 +11,9 @@ func securityHeadersMiddleware(tlsEnabled bool) func(http.Handler) http.Handler 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
-			h.Set("X-Frame-Options", "DENY")
+			// Allow framing from same-origin, local loopback, and VS Code Webviews
+			// (Simple Browser / extension panels) while blocking external sites.
+			h.Set("Content-Security-Policy", "frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*")
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 			h.Set("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=()")

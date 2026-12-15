@@ -46,6 +46,17 @@ func (p corsPolicy) middleware(next http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin")
 		}
 		origin := r.Header.Get("Origin")
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(origin)), "vscode-webview://") && !p.isSetupPath(r.URL.Path) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Content-Encoding, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID, A2A-Version")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if origin != "" && p.isCrossOrigin(r, origin) {
 			if p.isSetupPath(r.URL.Path) || !p.allowsOrigin(origin) {
 				if corsConfigured {
@@ -83,6 +94,9 @@ func requestOrigin(r *http.Request) string {
 
 func (p corsPolicy) allowsOrigin(origin string) bool {
 	origin = strings.ToLower(strings.TrimSpace(origin))
+	if strings.HasPrefix(origin, "vscode-webview://") {
+		return true
+	}
 	canonicalRequestOrigin := canonicalOrigin(origin)
 	for _, candidate := range p.allowedOrigins {
 		candidate = strings.ToLower(strings.TrimSpace(candidate))

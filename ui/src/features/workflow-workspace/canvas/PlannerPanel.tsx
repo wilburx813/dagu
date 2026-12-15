@@ -53,6 +53,7 @@ export function PlannerPanel({
   const [effort, setEffort] = useState('medium');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -120,8 +121,11 @@ export function PlannerPanel({
 
   const handleReset = async () => {
     if (sending) return;
-    if (!window.confirm('清空当前 Session 的编排对话上下文？（不会删除画布节点）'))
+    if (!confirmClear) {
+      setConfirmClear(true);
       return;
+    }
+    setConfirmClear(false);
     await clearPlannerHistory(fileName);
     await mutate(
       { provider, effort, messages: [] },
@@ -172,11 +176,17 @@ export function PlannerPanel({
             type="button"
             disabled={sending}
             onClick={() => void handleReset()}
+            onBlur={() => setConfirmClear(false)}
             title="重置编排对话"
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            className={cn(
+              'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px]',
+              confirmClear
+                ? 'bg-rose-500 text-white'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+            )}
           >
             <RotateCcw size={12} />
-            清空对话
+            {confirmClear ? '确认清空？' : '清空对话'}
           </button>
         )}
       </div>

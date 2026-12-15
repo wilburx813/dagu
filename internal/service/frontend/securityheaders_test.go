@@ -40,7 +40,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 			handler.ServeHTTP(rec, req)
 
 			h := rec.Result().Header
-			assert.Equal(t, "DENY", h.Get("X-Frame-Options"))
+			assert.Contains(t, h.Get("Content-Security-Policy"), "vscode-webview:")
 			assert.Equal(t, "nosniff", h.Get("X-Content-Type-Options"))
 			assert.Equal(t, "strict-origin-when-cross-origin", h.Get("Referrer-Policy"))
 			assert.Equal(t, "geolocation=(), camera=(), microphone=(), payment=()", h.Get("Permissions-Policy"))

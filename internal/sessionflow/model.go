@@ -119,7 +119,7 @@ type NodeRunState struct {
 	Status       RunStatus        `json:"status"`
 	Iterations   int              `json:"iterations"`
 	CLISessionID string           `json:"cliSessionId,omitempty"`
-	LiveOutput   string           `json:"liveOutput,omitempty"`
+	TmuxSession  string           `json:"tmuxSession,omitempty"`
 	LatestOutput string           `json:"latestOutput,omitempty"`
 	LatestLog    string           `json:"latestLog,omitempty"`
 	LatestError  string           `json:"latestError,omitempty"`

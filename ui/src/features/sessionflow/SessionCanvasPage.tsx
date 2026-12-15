@@ -179,7 +179,6 @@ export default function SessionCanvasPage(): React.ReactElement {
     nodeId: string;
     nodeName: string;
     harness: string;
-    cliSessionId: string;
   } | null>(null);
 
   // Unified left shelf: 'contexts' (资料便签) | 'presets' (预制节点) | null
@@ -2050,6 +2049,10 @@ export default function SessionCanvasPage(): React.ReactElement {
               const effectiveSid = !isHuman
                 ? ns?.cliSessionId || node.sessionId
                 : undefined;
+              const canOpenTerminal =
+                !isTemplateMode &&
+                !isHuman &&
+                Boolean(ns?.tmuxSession || effectiveSid);
 
               return (
                 <div
@@ -2059,6 +2062,16 @@ export default function SessionCanvasPage(): React.ReactElement {
                     top: `${node.y ?? 120}px`,
                     width: `${NODE_WIDTH}px`,
                     minHeight: `${NODE_HEIGHT}px`,
+                  }}
+                  onDoubleClick={(e) => {
+                    if (canOpenTerminal) {
+                      e.stopPropagation();
+                      setResumeTarget({
+                        nodeId: node.id,
+                        nodeName: node.name,
+                        harness: node.harness || 'codex',
+                      });
+                    }
                   }}
                   onMouseDown={(e) => {
                     e.stopPropagation();
@@ -2152,10 +2165,10 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
 
                     <div className="flex items-center gap-1">
-                      {!isTemplateMode && effectiveSid && (
+                      {canOpenTerminal && (
                         <button
                           type="button"
-                          title={`打开交互终端 Resume 进入该 ${kindBadge} 会话 (${effectiveSid})`}
+                          title={`直接进入该 ${kindBadge} 节点的实时交互终端（也可双击节点卡片直接进入）`}
                           onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2163,7 +2176,6 @@ export default function SessionCanvasPage(): React.ReactElement {
                               nodeId: node.id,
                               nodeName: node.name,
                               harness: node.harness || 'codex',
-                              cliSessionId: effectiveSid,
                             });
                           }}
                           className={cn(
@@ -2174,7 +2186,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                           )}
                         >
                           <SquareTerminal size={10} />
-                          Resume
+                          终端
                         </button>
                       )}
                       {ns && ns.iterations > 0 && (
@@ -2481,12 +2493,14 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   )}
 
-                  {/* 1.5 Live Resume & CLI Session Binding Box (for Agent nodes) */}
+                  {/* 1.5 Direct Native Interactive Terminal & CLI Session Binding Box */}
                   {!isTemplateMode &&
                     selectedNode.kind !== 'human' &&
                     (() => {
                       const activeSid =
                         selectedNodeRun?.cliSessionId || selectedNode.sessionId;
+                      const activeTmux = selectedNodeRun?.tmuxSession;
+                      const canEnter = Boolean(activeTmux || activeSid);
                       const recentSessions =
                         localCLISessionsData?.sessions ?? [];
                       return (
@@ -2504,17 +2518,17 @@ export default function SessionCanvasPage(): React.ReactElement {
                                 size={13}
                                 className="text-primary"
                               />
-                              CLI 会话与实时 Resume
+                              原生交互终端 (TUI)
                             </span>
                             {selectedNodeRun?.status === 'running' && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                                 <Loader2 size={10} className="animate-spin" />
-                                运行中可随时进入
+                                运行中可直连
                               </span>
                             )}
                           </div>
 
-                          {activeSid && (
+                          {canEnter && (
                             <div className="flex items-center gap-1.5">
                               <Button
                                 type="button"
@@ -2524,26 +2538,29 @@ export default function SessionCanvasPage(): React.ReactElement {
                                     nodeId: selectedNode.id,
                                     nodeName: selectedNode.name,
                                     harness: selectedNode.harness || 'codex',
-                                    cliSessionId: activeSid,
                                   })
                                 }
                                 className="h-7 flex-1 text-xs"
                               >
                                 <SquareTerminal size={12} className="mr-1.5" />
-                                Resume 进交互终端查看
+                                直接进入交互终端
                               </Button>
                               <button
                                 type="button"
-                                title="复制终端 Resume 命令（可贴入 VS Code 终端）"
+                                title="复制终端直连命令（可在 VS Code 终端粘贴进入同一画面）"
                                 onClick={async () => {
                                   const cmd = buildResumeShellCommand(
                                     selectedNode.harness,
-                                    activeSid,
-                                    graph.workingDir
+                                    {
+                                      cliSessionId: activeSid,
+                                      tmuxSession: activeTmux,
+                                      workingDir: graph.workingDir,
+                                    }
                                   );
+                                  if (!cmd) return;
                                   try {
                                     await navigator.clipboard.writeText(cmd);
-                                    showToast('已复制终端 Resume 命令', {
+                                    showToast('已复制终端直连命令', {
                                       variant: 'info',
                                     });
                                   } catch {
@@ -2649,23 +2666,6 @@ export default function SessionCanvasPage(): React.ReactElement {
                         </div>
                       );
                     })()}
-
-                  {/* 1.8 Live Streaming Output while node is running */}
-                  {!isTemplateMode &&
-                    selectedNodeRun?.status === 'running' && (
-                      <div className="space-y-1.5 rounded-xl border border-blue-500/40 bg-blue-500/5 p-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                            <Loader2 size={12} className="animate-spin" />
-                            实时执行流
-                          </span>
-                        </div>
-                        <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-card p-2 font-mono text-[11px] leading-relaxed text-foreground">
-                          {selectedNodeRun.liveOutput ||
-                            '正在启动本机 CLI 会话并等待首个事件…'}
-                        </pre>
-                      </div>
-                    )}
 
                   {/* 2. Node Kind Switcher (ONLY Agent & Human) */}
                   <div className="space-y-1.5">
@@ -3401,19 +3401,27 @@ export default function SessionCanvasPage(): React.ReactElement {
         </div>
       )}
 
-      {/* Interactive Agent Resume Terminal Modal */}
-      {resumeTarget && (
-        <AgentResumeModal
-          nodeName={resumeTarget.nodeName}
-          harness={resumeTarget.harness}
-          cliSessionId={resumeTarget.cliSessionId}
-          workingDir={graph.workingDir}
-          isRunning={
-            runState?.nodeStates?.[resumeTarget.nodeId]?.status === 'running'
-          }
-          onClose={() => setResumeTarget(null)}
-        />
-      )}
+      {/* Direct Interactive Agent Terminal Modal (tmux-backed native TUI) */}
+      {resumeTarget &&
+        (() => {
+          const targetNodeSpec = nodeMap.get(resumeTarget.nodeId);
+          const targetRunState = runState?.nodeStates?.[resumeTarget.nodeId];
+          const targetSid =
+            targetRunState?.cliSessionId || targetNodeSpec?.sessionId;
+          return (
+            <AgentResumeModal
+              flowSessionId={graph.id}
+              nodeId={resumeTarget.nodeId}
+              nodeName={resumeTarget.nodeName}
+              harness={resumeTarget.harness}
+              cliSessionId={targetSid}
+              tmuxSession={targetRunState?.tmuxSession}
+              workingDir={graph.workingDir}
+              isRunning={targetRunState?.status === 'running'}
+              onClose={() => setResumeTarget(null)}
+            />
+          );
+        })()}
 
       {/* Lightweight YAML Editor Modal */}
       {yamlModalOpen && (

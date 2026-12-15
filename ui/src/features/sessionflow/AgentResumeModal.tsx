@@ -5,16 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import {
-  Activity,
-  Bot,
-  Copy,
-  Loader2,
-  RefreshCw,
-  SquareTerminal,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { Copy, Loader2, RefreshCw, SquareTerminal, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSimpleToast } from '@/components/ui/simple-toast';
 import { useConfig } from '@/contexts/ConfigContext';
@@ -25,11 +16,7 @@ import {
   binaryStringToBase64,
   stringToBase64,
 } from '@/pages/terminal/encoding';
-import {
-  buildResumeShellCommand,
-  resolveApiURL,
-  useCLITranscript,
-} from './api';
+import { buildResumeShellCommand, resolveApiURL } from './api';
 
 interface PTYMessage {
   type: 'input' | 'output' | 'resize' | 'close' | 'error';
@@ -39,18 +26,24 @@ interface PTYMessage {
 }
 
 export interface AgentResumeModalProps {
+  flowSessionId?: string;
+  nodeId: string;
   nodeName: string;
   harness: string;
-  cliSessionId: string;
+  cliSessionId?: string;
+  tmuxSession?: string;
   workingDir?: string;
   isRunning?: boolean;
   onClose: () => void;
 }
 
 export function AgentResumeModal({
+  flowSessionId,
+  nodeId,
   nodeName,
   harness,
   cliSessionId,
+  tmuxSession,
   workingDir,
   isRunning = false,
   onClose,
@@ -59,32 +52,19 @@ export function AgentResumeModal({
   const theme = useResolvedTheme();
   const { showToast } = useSimpleToast();
 
-  // Default to Live Transcript Stream (conflict-free real-time step tailing!),
-  // with instant switch to Interactive PTY Terminal when desired.
-  const [tab, setTab] = useState<'live' | 'pty'>('live');
-  const { data: transcriptData, isLoading: transcriptLoading } =
-    useCLITranscript(harness, cliSessionId, tab === 'live');
-  const scrollBottomRef = useRef<HTMLDivElement | null>(null);
-  const lastEntryCountRef = useRef(0);
-
-  const entries = transcriptData?.entries ?? [];
-  useEffect(() => {
-    if (tab === 'live' && entries.length !== lastEntryCountRef.current) {
-      lastEntryCountRef.current = entries.length;
-      scrollBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [tab, entries.length]);
-
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<
     'connecting' | 'connected' | 'disconnected'
   >('connecting');
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const resumeCmd = buildResumeShellCommand(harness, cliSessionId, workingDir);
+  const resumeCmd = buildResumeShellCommand(harness, {
+    cliSessionId,
+    tmuxSession,
+    workingDir,
+  });
 
   useEffect(() => {
-    if (tab !== 'pty') return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -122,7 +102,16 @@ export function AgentResumeModal({
       `${proto}//${window.location.host}`
     );
     wsURL.searchParams.set('harness', harness || 'codex');
-    wsURL.searchParams.set('sessionId', cliSessionId);
+    if (flowSessionId) {
+      wsURL.searchParams.set('flowSessionId', flowSessionId);
+    }
+    wsURL.searchParams.set('nodeId', nodeId);
+    if (tmuxSession) {
+      wsURL.searchParams.set('tmuxSession', tmuxSession);
+    }
+    if (cliSessionId) {
+      wsURL.searchParams.set('sessionId', cliSessionId);
+    }
     if (workingDir?.trim()) {
       wsURL.searchParams.set('cwd', workingDir.trim());
     }
@@ -215,19 +204,22 @@ export function AgentResumeModal({
       term.dispose();
     };
   }, [
-    tab,
     config?.apiURL,
+    flowSessionId,
+    nodeId,
     harness,
     cliSessionId,
+    tmuxSession,
     workingDir,
     theme,
     reloadNonce,
   ]);
 
   const handleCopyCommand = async () => {
+    if (!resumeCmd) return;
     try {
       await navigator.clipboard.writeText(resumeCmd);
-      showToast('已复制终端 Resume 命令，等该轮结束可在任意终端重进交互', {
+      showToast('已复制终端直连命令，可在任意 VS Code 终端粘贴进入同一画面', {
         variant: 'info',
       });
     } catch {
@@ -236,80 +228,73 @@ export function AgentResumeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 md:p-6">
-      <div className="flex h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
-        {/* Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 md:p-5">
+      <div className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
+        {/* Clean Native Terminal Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2">
           <div className="flex min-w-0 items-center gap-2">
+            <SquareTerminal size={15} className="shrink-0 text-primary" />
             <span className="truncate text-sm font-semibold text-foreground">
               {nodeName}
             </span>
             <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-primary">
               {harness || 'codex'}
             </span>
-            <span className="hidden truncate font-mono text-[11px] text-muted-foreground md:inline">
-              {cliSessionId}
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium',
+                status === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : status === 'connecting'
+                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                    : 'bg-muted text-muted-foreground'
+              )}
+            >
+              {isRunning && status === 'connected' ? (
+                <>
+                  <Loader2 size={10} className="animate-spin" />
+                  运行中 · 实时 TUI
+                </>
+              ) : status === 'connected' ? (
+                '已直连 TUI'
+              ) : status === 'connecting' ? (
+                '正在连接…'
+              ) : (
+                '连接已断开'
+              )}
             </span>
-
-            {/* Mode Switcher: Live Transcript Stream vs Interactive PTY */}
-            <div className="ml-1 inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
-              <button
-                type="button"
-                onClick={() => setTab('live')}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                  tab === 'live'
-                    ? 'bg-background text-foreground shadow-2xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <Activity size={12} className="text-emerald-500" />
-                实时动作追踪
-                {isRunning && (
-                  <Loader2 size={11} className="animate-spin text-blue-500" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('pty')}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                  tab === 'pty'
-                    ? 'bg-background text-foreground shadow-2xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <SquareTerminal size={12} />
-                交互终端 (TUI)
-              </button>
-            </div>
+            {cliSessionId && (
+              <span className="hidden truncate font-mono text-[11px] text-muted-foreground lg:inline">
+                {cliSessionId}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void handleCopyCommand()}
-              title={resumeCmd}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground hover:bg-muted"
-            >
-              <Copy size={12} />
-              复制 Resume 命令
-            </button>
-            {tab === 'pty' && (
+            {resumeCmd && (
               <button
                 type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                title="重新连接交互终端"
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground hover:bg-muted"
+                onClick={() => void handleCopyCommand()}
+                title={resumeCmd}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground hover:bg-muted"
               >
-                <RefreshCw size={12} />
-                重连
+                <Copy size={12} />
+                复制终端命令
               </button>
             )}
             <button
               type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              title="重新附着终端画面"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground hover:bg-muted"
+            >
+              <RefreshCw size={12} />
+              重连
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              title="关闭窗口（不影响后台正在运行的节点）"
+              title="关闭窗口仅断开画面，后台终端与节点继续保持运行"
               className="inline-flex items-center gap-1 rounded-md bg-muted px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted/80"
             >
               <X size={13} />
@@ -318,116 +303,13 @@ export function AgentResumeModal({
           </div>
         </div>
 
-        {/* Body */}
-        {tab === 'live' ? (
-          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto bg-background p-4 text-xs">
-            {isRunning && (
-              <div className="flex items-center justify-between rounded-lg border border-blue-500/30 bg-blue-500/8 px-3 py-2 text-[11px] text-blue-700 dark:text-blue-300">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Loader2 size={13} className="animate-spin" />
-                  正在实时追踪会话磁盘日志（每 1.2 秒自动同步最新工具调用与回复，无多进程冲突）
-                </span>
-              </div>
-            )}
-
-            {transcriptLoading && entries.length === 0 ? (
-              <div className="flex items-center justify-center py-16 text-muted-foreground">
-                <Loader2 size={15} className="mr-2 animate-spin" />
-                正在读取会话轨迹…
-              </div>
-            ) : entries.length === 0 ? (
-              <div className="py-16 text-center text-muted-foreground">
-                暂未读取到会话记录（刚启动时可能需等待数秒落盘）
-              </div>
-            ) : (
-              entries.map((ent, idx) => {
-                const isUser = ent.kind === 'user';
-                const isToolCall = ent.kind === 'tool_call';
-                const isToolResult = ent.kind === 'tool_result';
-                const isThought = ent.kind === 'thought';
-
-                return (
-                  <div
-                    key={`${ent.index}-${idx}`}
-                    className={cn(
-                      'rounded-lg border p-3',
-                      isUser
-                        ? 'border-primary/30 bg-primary/5'
-                        : isToolResult
-                          ? 'border-border/70 bg-muted/30 font-mono text-[11px]'
-                          : isToolCall
-                            ? 'border-amber-500/25 bg-amber-500/5'
-                            : 'border-border bg-card'
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1 font-semibold text-foreground">
-                        {isToolCall || isToolResult ? (
-                          <Wrench size={11} className="text-amber-500" />
-                        ) : (
-                          <Bot size={12} className="text-primary" />
-                        )}
-                        {ent.title || ent.kind}
-                        <span className="font-mono text-[10px] font-normal text-muted-foreground">
-                          #{ent.index}
-                        </span>
-                      </span>
-                      {ent.timestamp && (
-                        <span className="font-mono text-[10px]">
-                          {new Date(ent.timestamp).toLocaleTimeString('zh-CN')}
-                        </span>
-                      )}
-                    </div>
-
-                    {ent.tools && ent.tools.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {ent.tools.map((t, ti) => (
-                          <code
-                            key={ti}
-                            className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-800 dark:text-amber-300"
-                          >
-                            {t}
-                          </code>
-                        ))}
-                      </div>
-                    )}
-
-                    {ent.text && (
-                      <pre
-                        className={cn(
-                          'mt-1.5 max-h-80 overflow-y-auto whitespace-pre-wrap leading-relaxed',
-                          isToolResult
-                            ? 'font-mono text-[11px] text-muted-foreground'
-                            : isThought
-                              ? 'font-sans italic text-muted-foreground'
-                              : 'font-sans text-xs text-foreground'
-                        )}
-                      >
-                        {ent.text}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })
-            )}
-            <div ref={scrollBottomRef} />
-          </div>
-        ) : (
-          <div className="relative min-h-[420px] flex-1 bg-[#0b0d12]">
-            {isRunning && harness === 'agy' && (
-              <div className="relative z-10 border-b border-amber-500/30 bg-amber-950/90 px-3 py-1.5 text-[11px] text-amber-200">
-                提示：AGY 后台正在执行中时，`agy -r` TUI 只显示打开瞬间的快照（且会提示 Conversation already open）；运行中建议切到左上方「实时动作追踪」看实时跳字，等停在人类节点后再在这里交互。
-              </div>
-            )}
-            <div
-              ref={containerRef}
-              className={cn(
-                'absolute inset-x-2 bottom-2 overflow-hidden',
-                isRunning && harness === 'agy' ? 'top-9' : 'top-2'
-              )}
-            />
-          </div>
-        )}
+        {/* Full-bleed xterm.js TUI attached directly to tmux */}
+        <div className="relative min-h-[460px] flex-1 bg-[#0b0d12]">
+          <div
+            ref={containerRef}
+            className="absolute inset-2 overflow-hidden"
+          />
+        </div>
       </div>
     </div>
   );

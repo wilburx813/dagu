@@ -38,15 +38,16 @@ type AgentExecRequest struct {
 	Effort        string
 	Sandbox       string
 	PrevSessionID string
+	TmuxSession   string
 	Prompt        string
 	WorkDir       string
-	OnProgress    func(cliSessionID, liveOutput string)
+	OnProgress    func(cliSessionID, tmuxSession string)
 }
 
 type nodeProgressMsg struct {
 	nodeID       string
 	cliSessionID string
-	liveOutput   string
+	tmuxSession  string
 }
 
 type pendingActivation struct {
@@ -253,6 +254,7 @@ func (e *Engine) StopRun(sessionID string) {
 		h.cancel()
 	}
 	if st, err := e.LoadRunState(sessionID); err == nil && st != nil {
+		tmuxBin := resolveLocalBin("tmux")
 		if st.Status == RunStatusRunning || st.Status == RunStatusWaitingHuman {
 			st.Status = RunStatusStopped
 			st.ActiveNodes = []string{}
@@ -260,6 +262,9 @@ func (e *Engine) StopRun(sessionID string) {
 			st.FinishedAt = time.Now().Format(time.RFC3339)
 			st.UpdatedAt = st.FinishedAt
 			for _, ns := range st.NodeStates {
+				if ns.Status == RunStatusRunning && ns.TmuxSession != "" {
+					killTmuxSession(tmuxBin, ns.TmuxSession)
+				}
 				if ns.Status == RunStatusRunning || ns.Status == RunStatusWaitingHuman {
 					ns.Status = RunStatusStopped
 				}
@@ -446,8 +451,13 @@ func (e *Engine) runCoordinator(
 				ns := state.NodeStates[nodeID]
 				ns.Status = RunStatusRunning
 				ns.LatestError = ""
-				ns.LiveOutput = ""
 				ns.PendingFrom = slices.Clone(act.triggeredBy)
+
+				tmuxSess := ""
+				if node.Kind == NodeKindAgent && resolveLocalBin("tmux") != "" {
+					tmuxSess = TmuxSessionName(sessionID, nodeID)
+					ns.TmuxSession = tmuxSess
+				}
 
 				workDir := strings.TrimSpace(graph.WorkingDir)
 				if workDir == "" {
@@ -467,7 +477,7 @@ func (e *Engine) runCoordinator(
 				trigCopy := slices.Clone(act.triggeredBy)
 				startedAt := time.Now().Format(time.RFC3339)
 
-				go func(n NodeSpec, wd, pSID, prompt, hIn, sAt string, trigs []string) {
+				go func(n NodeSpec, wd, pSID, tSess, prompt, hIn, sAt string, trigs []string) {
 					if n.Kind == NodeKindShell {
 						out, code, runErr := e.cli.RunShell(ctx, n.Prompt, wd, hIn)
 						doneC <- nodeDoneMsg{
@@ -487,14 +497,15 @@ func (e *Engine) runCoordinator(
 						Effort:        n.Effort,
 						Sandbox:       n.Sandbox,
 						PrevSessionID: pSID,
+						TmuxSession:   tSess,
 						Prompt:        prompt,
 						WorkDir:       wd,
-						OnProgress: func(sid, liveOut string) {
+						OnProgress: func(sid, tmSess string) {
 							select {
 							case progressC <- nodeProgressMsg{
 								nodeID:       n.ID,
 								cliSessionID: sid,
-								liveOutput:   liveOut,
+								tmuxSession:  tmSess,
 							}:
 							default:
 							}
@@ -510,7 +521,7 @@ func (e *Engine) runCoordinator(
 						handoffIn:    hIn,
 						triggeredBy:  trigs,
 					}
-				}(node, workDir, prevSID, fullPrompt, recordedIn, startedAt, trigCopy)
+				}(node, workDir, prevSID, tmuxSess, fullPrompt, recordedIn, startedAt, trigCopy)
 			}
 		}
 		return nil
@@ -551,8 +562,8 @@ func (e *Engine) runCoordinator(
 				ns.CLISessionID = pMsg.cliSessionID
 				changed = true
 			}
-			if pMsg.liveOutput != "" && ns.LiveOutput != pMsg.liveOutput {
-				ns.LiveOutput = pMsg.liveOutput
+			if pMsg.tmuxSession != "" && ns.TmuxSession != pMsg.tmuxSession {
+				ns.TmuxSession = pMsg.tmuxSession
 				changed = true
 			}
 			if changed {
@@ -571,7 +582,6 @@ func (e *Engine) runCoordinator(
 			}
 			nodeSpec, _ := findNode(graph, msg.nodeID)
 			ns := state.NodeStates[msg.nodeID]
-			ns.LiveOutput = ""
 			ns.Iterations++
 			if msg.cliSessionID != "" {
 				ns.CLISessionID = msg.cliSessionID
@@ -1201,12 +1211,21 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 	if harnessName == "" {
 		harnessName = "codex"
 	}
+	if harnessName != "codex" && harnessName != "agy" {
+		return "", "", "", fmt.Errorf("仅支持 codex 和 agy（收到 %q）", harnessName)
+	}
 	bin := resolveLocalBin(harnessName)
 	if bin == "" {
 		return "", "", "", fmt.Errorf("本机未找到 %s CLI，请检查 ~/.local/bin", harnessName)
 	}
 	if req.WorkDir != "" {
 		_ = os.MkdirAll(req.WorkDir, 0o750)
+	}
+
+	// Primary path: run inside a persistent tmux interactive TUI session (`agy -i` / `codex`)
+	// so the user can attach directly into the real running TUI from browser xterm.js or VS Code terminal.
+	if tmuxBin := resolveLocalBin("tmux"); tmuxBin != "" {
+		return runAgentInTmux(ctx, tmuxBin, bin, harnessName, req)
 	}
 
 	var (
@@ -1276,7 +1295,11 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		return "", "", "", startErr
 	}
 
-	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, req.OnProgress)
+	sid, reply, rawStdout := streamAgentJSONOutput(harnessName, stdoutPipe, req.PrevSessionID, func(cliSID string) {
+		if req.OnProgress != nil {
+			req.OnProgress(cliSID, req.TmuxSession)
+		}
+	})
 	runErr := cmd.Wait()
 
 	// If resuming an expired/non-existent session failed before producing a reply, retry once as a fresh session.
@@ -1302,29 +1325,18 @@ func streamAgentJSONOutput(
 	provider string,
 	r io.Reader,
 	initialSessionID string,
-	onProgress func(cliSessionID, liveOutput string),
+	onSessionID func(cliSessionID string),
 ) (sessionID, reply, rawAll string) {
 	sessionID = initialSessionID
 	var rawBuf strings.Builder
-	var liveBuf strings.Builder
-	lastEmit := time.Time{}
+	var deltaBuf strings.Builder
 	reportedSID := initialSessionID
 
-	emit := func(force bool) {
-		if onProgress == nil {
-			return
+	emitSID := func() {
+		if onSessionID != nil && sessionID != "" && sessionID != reportedSID {
+			reportedSID = sessionID
+			onSessionID(sessionID)
 		}
-		sidChanged := sessionID != "" && sessionID != reportedSID
-		if !force && !sidChanged && time.Since(lastEmit) < 350*time.Millisecond {
-			return
-		}
-		reportedSID = sessionID
-		lastEmit = time.Now()
-		txt := strings.TrimSpace(liveBuf.String())
-		if len(txt) > 12000 {
-			txt = "…（前略）\n" + txt[len(txt)-12000:]
-		}
-		onProgress(sessionID, txt)
 	}
 
 	scanner := bufio.NewScanner(r)
@@ -1338,41 +1350,23 @@ func streamAgentJSONOutput(
 			continue
 		}
 
-		updated := false
 		switch provider {
 		case "codex":
 			var ev struct {
 				Type     string `json:"type"`
 				ThreadID string `json:"thread_id"`
 				Item     struct {
-					Type    string `json:"type"`
-					Text    string `json:"text"`
-					Command string `json:"command"`
+					Type string `json:"type"`
+					Text string `json:"text"`
 				} `json:"item"`
 			}
 			if json.Unmarshal([]byte(line), &ev) == nil {
 				if ev.Type == "thread.started" && ev.ThreadID != "" {
 					sessionID = ev.ThreadID
-					updated = true
+					emitSID()
 				}
-				if ev.Type == "item.started" && ev.Item.Type == "command_execution" && strings.TrimSpace(ev.Item.Command) != "" {
-					liveBuf.WriteString("\n$ " + strings.TrimSpace(ev.Item.Command) + "\n")
-					updated = true
-				}
-				if ev.Type == "item.completed" {
-					switch ev.Item.Type {
-					case "reasoning":
-						if t := strings.TrimSpace(ev.Item.Text); t != "" {
-							liveBuf.WriteString("\n[思考] " + t + "\n")
-							updated = true
-						}
-					case "agent_message":
-						if t := strings.TrimSpace(ev.Item.Text); t != "" {
-							reply = ev.Item.Text
-							liveBuf.WriteString("\n" + t + "\n")
-							updated = true
-						}
-					}
+				if ev.Type == "item.completed" && ev.Item.Type == "agent_message" && strings.TrimSpace(ev.Item.Text) != "" {
+					reply = ev.Item.Text
 				}
 			}
 
@@ -1382,8 +1376,6 @@ func streamAgentJSONOutput(
 				ConversationID string `json:"conversation_id"`
 				StepUpdate     struct {
 					ConversationID string `json:"conversation_id"`
-					State          string `json:"state"`
-					StepType       string `json:"step_type"`
 					TextDelta      string `json:"text_delta"`
 				} `json:"step_update"`
 				Result struct {
@@ -1394,38 +1386,27 @@ func streamAgentJSONOutput(
 			if json.Unmarshal([]byte(line), &ev) == nil {
 				if ev.ConversationID != "" {
 					sessionID = ev.ConversationID
-					updated = true
+					emitSID()
 				}
 				if ev.Event == "step_update" {
 					if ev.StepUpdate.ConversationID != "" {
 						sessionID = ev.StepUpdate.ConversationID
-						updated = true
+						emitSID()
 					}
 					if ev.StepUpdate.TextDelta != "" {
-						liveBuf.WriteString(ev.StepUpdate.TextDelta)
-						updated = true
-					} else if ev.StepUpdate.State == "ACTIVE" &&
-						ev.StepUpdate.StepType != "" &&
-						ev.StepUpdate.StepType != "agent_response" &&
-						ev.StepUpdate.StepType != "user_input" {
-						liveBuf.WriteString("\n[执行步骤: " + ev.StepUpdate.StepType + "]\n")
-						updated = true
+						deltaBuf.WriteString(ev.StepUpdate.TextDelta)
 					}
 				}
 				if ev.Event == "result" {
 					if ev.Result.ConversationID != "" {
 						sessionID = ev.Result.ConversationID
-						updated = true
+						emitSID()
 					}
 					if strings.TrimSpace(ev.Result.Response) != "" {
 						reply = ev.Result.Response
 					}
 				}
 			}
-		}
-
-		if updated {
-			emit(false)
 		}
 	}
 
@@ -1434,9 +1415,9 @@ func streamAgentJSONOutput(
 		reply = strings.TrimSpace(rawAll)
 	}
 	if reply == "" && provider == "agy" {
-		reply = strings.TrimSpace(liveBuf.String())
+		reply = strings.TrimSpace(deltaBuf.String())
 	}
-	emit(true)
+	emitSID()
 	return sessionID, reply, rawAll
 }
 

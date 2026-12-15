@@ -97,7 +97,7 @@ export interface NodeRunState {
   status: RunStatus;
   iterations: number;
   cliSessionId?: string;
-  liveOutput?: string;
+  tmuxSession?: string;
   latestOutput?: string;
   latestLog?: string;
   latestError?: string;
@@ -190,15 +190,6 @@ export interface LocalCLISessionSummary {
   title: string;
   cwd?: string;
   updatedAt: string;
-}
-
-export interface TranscriptEntry {
-  index: number;
-  timestamp?: string;
-  kind: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'thought' | string;
-  title?: string;
-  text?: string;
-  tools?: string[];
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -456,44 +447,33 @@ export function useLocalCLISessions(harness?: string) {
   );
 }
 
-export function useCLITranscript(
-  harness: string | undefined,
-  sessionId: string | undefined,
-  enabled: boolean
-) {
-  const config = useConfig();
-  const apiURL = resolveApiURL(config?.apiURL);
-  const h = harness || 'codex';
-  return useSWR<{ entries: TranscriptEntry[]; filePath: string }>(
-    enabled && sessionId
-      ? ['sessionflow-cli-transcript', apiURL, h, sessionId]
-      : null,
-    () =>
-      fetchJSON<{ entries: TranscriptEntry[]; filePath: string }>(
-        `${apiURL}/sessionflow/transcript?harness=${encodeURIComponent(h)}&sessionId=${encodeURIComponent(sessionId!)}`
-      ),
-    {
-      refreshInterval: 1200,
-      revalidateOnFocus: true,
-    }
-  );
-}
-
 export function buildResumeShellCommand(
   harness: string | undefined,
-  cliSessionId: string,
-  workingDir?: string
+  opts: {
+    cliSessionId?: string;
+    tmuxSession?: string;
+    workingDir?: string;
+  }
 ): string {
   const h = (harness || 'codex').toLowerCase();
-  const cmd =
-    h === 'agy'
-      ? `agy --dangerously-skip-permissions -r '${cliSessionId}'`
-      : `codex resume -s danger-full-access '${cliSessionId}'`;
-  if (workingDir?.trim()) {
-    const escapedDir = workingDir.trim().replace(/'/g, `'\\''`);
-    return `cd '${escapedDir}' && ${cmd}`;
+  let fallback = '';
+  if (opts.cliSessionId) {
+    const cliCmd =
+      h === 'agy'
+        ? `agy --dangerously-skip-permissions -r '${opts.cliSessionId}'`
+        : `codex resume --dangerously-bypass-approvals-and-sandbox '${opts.cliSessionId}'`;
+    if (opts.workingDir?.trim()) {
+      const escapedDir = opts.workingDir.trim().replace(/'/g, `'\\''`);
+      fallback = `cd '${escapedDir}' && ${cliCmd}`;
+    } else {
+      fallback = cliCmd;
+    }
   }
-  return cmd;
+  if (opts.tmuxSession) {
+    const attachCmd = `tmux -L dagu attach -t '${opts.tmuxSession}'`;
+    return fallback ? `${attachCmd} 2>/dev/null || (${fallback})` : attachCmd;
+  }
+  return fallback;
 }
 
 export async function startSessionFlowRun(

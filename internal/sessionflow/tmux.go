@@ -351,6 +351,7 @@ func runAgentInTmux(
 	reportedSID := cliSessionID
 	agyQuietPolls := 0
 	lastAgyTotalLines := -1
+	codexTrustAccepted := false
 
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
@@ -402,6 +403,13 @@ func runAgentInTmux(
 				}
 
 			case "codex":
+				// Auto-accept Codex TUI's one-time "Trust this folder?" prompt in new git worktrees/repos.
+				if !codexTrustAccepted && time.Since(turnStartTime) < 15*time.Second {
+					if tail := captureTmuxPaneTail(tmuxBin, tmuxSession, 15); strings.Contains(tail, "Trust this folder?") && strings.Contains(tail, "Trust and continue") {
+						_ = exec.Command(tmuxBin, "-L", daguTmuxSocket, "send-keys", "-t", tmuxSession, "Enter").Run() //nolint:gosec
+						codexTrustAccepted = true
+					}
+				}
 				if codexRolloutPath == "" {
 					if cliSessionID != "" {
 						codexRolloutPath = findCodexRolloutByID(cliSessionID)

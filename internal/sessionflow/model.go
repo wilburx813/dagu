@@ -21,17 +21,29 @@ const (
 	DefaultEdgeMaxLoop = 5
 )
 
+// ContextNote is a lightweight persistent context note inside a Session
+// (e.g. a spec file path, PR link, reference repo directory + short guidance).
+// When Global is true, it is injected into all Agent nodes in the Session;
+// otherwise it is injected only into Agent nodes that list its ID in NodeSpec.Contexts.
+type ContextNote struct {
+	ID      string `yaml:"id" json:"id"`
+	Title   string `yaml:"title" json:"title"`
+	Content string `yaml:"content" json:"content"`
+	Global  bool   `yaml:"global,omitempty" json:"global,omitempty"`
+}
+
 // SessionGraph is the clean, human- and agent-friendly YAML representation of a
 // cyclic/branching multi-agent workflow stored in ~/.dagu/sessions/<id>.yaml
 // (and reusable as a Session Template in ~/.dagu/templates/<id>.yaml).
 type SessionGraph struct {
-	ID          string     `yaml:"id,omitempty" json:"id"`
-	Title       string     `yaml:"title" json:"title"`
-	Description string     `yaml:"description,omitempty" json:"description,omitempty"`
-	WorkingDir  string     `yaml:"working_dir,omitempty" json:"workingDir,omitempty"`
-	MaxSteps    int        `yaml:"max_steps,omitempty" json:"maxSteps,omitempty"`
-	Nodes       []NodeSpec `yaml:"nodes" json:"nodes"`
-	Edges       []EdgeSpec `yaml:"edges" json:"edges"`
+	ID          string        `yaml:"id,omitempty" json:"id"`
+	Title       string        `yaml:"title" json:"title"`
+	Description string        `yaml:"description,omitempty" json:"description,omitempty"`
+	WorkingDir  string        `yaml:"working_dir,omitempty" json:"workingDir,omitempty"`
+	MaxSteps    int           `yaml:"max_steps,omitempty" json:"maxSteps,omitempty"`
+	Contexts    []ContextNote `yaml:"contexts,omitempty" json:"contexts,omitempty"`
+	Nodes       []NodeSpec    `yaml:"nodes" json:"nodes"`
+	Edges       []EdgeSpec    `yaml:"edges" json:"edges"`
 }
 
 // NodePreset is a reusable node definition stored in ~/.dagu/presets/nodes.yaml
@@ -45,6 +57,7 @@ type NodePreset struct {
 	Model          string   `yaml:"model,omitempty" json:"model,omitempty"`
 	Effort         string   `yaml:"effort,omitempty" json:"effort,omitempty"`
 	Prompt         string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Contexts       []string `yaml:"contexts,omitempty" json:"contexts,omitempty"`
 	IsolateContext bool     `yaml:"isolate_context,omitempty" json:"isolateContext,omitempty"`
 }
 
@@ -61,6 +74,7 @@ type NodeSpec struct {
 	Effort         string   `yaml:"effort,omitempty" json:"effort,omitempty"` // "low" | "medium" | "high" | "xhigh" | "max"
 	Sandbox        string   `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	Prompt         string   `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Contexts       []string `yaml:"contexts,omitempty" json:"contexts,omitempty"`
 	IsolateContext bool     `yaml:"isolate_context,omitempty" json:"isolateContext,omitempty"`
 	X              float64  `yaml:"x,omitempty" json:"x,omitempty"`
 	Y              float64  `yaml:"y,omitempty" json:"y,omitempty"`
@@ -144,6 +158,26 @@ func (g *SessionGraph) Normalize(fallbackID string) error {
 		g.Edges = []EdgeSpec{}
 	}
 
+	ctxSet := make(map[string]bool, len(g.Contexts))
+	for i := range g.Contexts {
+		c := &g.Contexts[i]
+		c.ID = strings.TrimSpace(c.ID)
+		if c.ID == "" || ctxSet[c.ID] {
+			for k := 1; ; k++ {
+				cand := fmt.Sprintf("ctx_%d", i+k)
+				if !ctxSet[cand] {
+					c.ID = cand
+					break
+				}
+			}
+		}
+		ctxSet[c.ID] = true
+		c.Title = strings.TrimSpace(c.Title)
+		if c.Title == "" {
+			c.Title = c.ID
+		}
+	}
+
 	nodeSet := make(map[string]bool, len(g.Nodes))
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
@@ -174,6 +208,18 @@ func (g *SessionGraph) Normalize(fallbackID string) error {
 				return fmt.Errorf("节点 %q 的 harness %q 不受支持（仅支持 codex 或 agy）", n.ID, n.Harness)
 			}
 			n.Harness = h
+		}
+		if len(n.Contexts) > 0 {
+			seenCtx := make(map[string]bool, len(n.Contexts))
+			cleanCtx := make([]string, 0, len(n.Contexts))
+			for _, cid := range n.Contexts {
+				cid = strings.TrimSpace(cid)
+				if cid != "" && ctxSet[cid] && !seenCtx[cid] {
+					seenCtx[cid] = true
+					cleanCtx = append(cleanCtx, cid)
+				}
+			}
+			n.Contexts = cleanCtx
 		}
 	}
 

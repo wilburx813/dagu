@@ -445,9 +445,11 @@ func (e *Engine) runCoordinator(
 				}
 				prevSID := ns.CLISessionID
 				round := ns.Iterations + 1
+				contextNotesText := buildAttachedContextNotes(graph, node)
 				handoffText := buildHandoffContext(graph, state, node, act.triggeredBy)
 				outEdges := outgoingEdges(graph, nodeID)
-				fullPrompt := composeAgentPrompt(node, round, prevSID != "", handoffText, outEdges)
+				fullPrompt := composeAgentPrompt(node, round, prevSID != "", contextNotesText, handoffText, outEdges)
+				recordedIn := combineRecordedInputs(contextNotesText, handoffText)
 				trigCopy := slices.Clone(act.triggeredBy)
 				startedAt := time.Now().Format(time.RFC3339)
 
@@ -484,7 +486,7 @@ func (e *Engine) runCoordinator(
 						handoffIn:    hIn,
 						triggeredBy:  trigs,
 					}
-				}(node, workDir, prevSID, fullPrompt, handoffText, startedAt, trigCopy)
+				}(node, workDir, prevSID, fullPrompt, recordedIn, startedAt, trigCopy)
 			}
 		}
 		return nil
@@ -848,6 +850,39 @@ func buildHandoffContext(g *SessionGraph, st *RunState, target NodeSpec, trigger
 	return strings.Join(sections, "\n\n---\n\n")
 }
 
+func buildAttachedContextNotes(g *SessionGraph, target NodeSpec) string {
+	if len(g.Contexts) == 0 {
+		return ""
+	}
+	var blocks []string
+	for _, c := range g.Contexts {
+		if !c.Global && !slices.Contains(target.Contexts, c.ID) {
+			continue
+		}
+		body := strings.TrimSpace(c.Content)
+		if body == "" {
+			continue
+		}
+		scope := "按需挂载"
+		if c.Global {
+			scope = "全局共享"
+		}
+		blocks = append(blocks, fmt.Sprintf("### [%s]（%s）\n%s", c.Title, scope, body))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func combineRecordedInputs(contextNotesText, handoffText string) string {
+	var parts []string
+	if contextNotesText != "" {
+		parts = append(parts, "【Session 挂载资料便签】\n"+contextNotesText)
+	}
+	if handoffText != "" {
+		parts = append(parts, "【上游节点交接输出】\n"+handoffText)
+	}
+	return strings.Join(parts, "\n\n================\n\n")
+}
+
 func isBranchRoutingNeeded(outEdges []EdgeSpec) bool {
 	if len(outEdges) <= 1 {
 		return false
@@ -864,6 +899,7 @@ func composeAgentPrompt(
 	node NodeSpec,
 	round int,
 	isResumedSession bool,
+	contextNotesText string,
 	handoffText string,
 	outEdges []EdgeSpec,
 ) string {
@@ -882,6 +918,12 @@ func composeAgentPrompt(
 		} else {
 			fmt.Fprintf(&sb, "请执行节点「%s」的任务并直接输出结果。\n", node.Name)
 		}
+	}
+
+	if contextNotesText != "" {
+		sb.WriteString("\n## Session 挂载资料便签（按需参考，若是本地路径/链接可直接读取）\n\n")
+		sb.WriteString(contextNotesText)
+		sb.WriteString("\n")
 	}
 
 	if handoffText != "" {

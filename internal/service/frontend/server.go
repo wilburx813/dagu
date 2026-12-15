@@ -899,6 +899,7 @@ func NewServer(setup ServerConfig, opts ...ServerOption) (*Server, error) {
 	apiOpts = append(apiOpts, apiv1.WithSelfUpgrader(upgrader))
 	updateInfoChecker := newUpdateChecker(ctx, upgradeStore, upgrader.available)
 
+	_ = updateInfoChecker
 	workspaceDeprecation := workspaceDeprecationSources(cfg, dr, stores, authSvc)
 	apiOpts = append(apiOpts, apiv1.WithWorkspaceDeprecation(workspaceDeprecation))
 
@@ -952,7 +953,7 @@ func NewServer(setup ServerConfig, opts ...ServerOption) (*Server, error) {
 			ProjectsEnabled:       cfg.ProjectsEnabled,
 			WorkspaceStore:        wsStore,
 			SetupRequiredChecker:  &setupChecker{authSvc: authSvc, fallback: setupRequired},
-			UpdateChecker:         updateInfoChecker,
+			UpdateChecker:         nil,
 		},
 	}
 
@@ -1606,26 +1607,9 @@ func incidentMonitorConfig() chatbridge.NotificationMonitorConfig {
 	return cfg
 }
 
-// startPeriodicUpdateCheck runs an initial update check and then repeats
-// every CacheTTL interval so that long-running servers pick up new releases.
-func (srv *Server) startPeriodicUpdateCheck(ctx context.Context) {
-	if srv.upgradeStore == nil {
-		return
-	}
-	go func() {
-		srv.runAutomaticUpdateCheck(ctx)
-
-		ticker := time.NewTicker(upgrade.CacheTTL)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				srv.runAutomaticUpdateCheck(ctx)
-			}
-		}
-	}()
+// startPeriodicUpdateCheck is disabled in this customized local build so
+// official release tags never trigger upgrade prompts against custom builds.
+func (srv *Server) startPeriodicUpdateCheck(_ context.Context) {
 }
 
 func (srv *Server) runAutomaticUpdateCheck(ctx context.Context) {

@@ -8,12 +8,17 @@ import {
   CheckCircle2,
   Code2,
   CopyPlus,
+  FileText,
+  Folder,
   FolderGit2,
+  FolderOpen,
+  Globe,
   GripVertical,
   LayoutGrid,
   Layers,
   Loader2,
   Maximize2,
+  Paperclip,
   Play,
   Plus,
   RefreshCw,
@@ -43,6 +48,7 @@ import {
   createSessionFlow,
   createSessionTemplate,
   deleteNodePreset,
+  listLocalFS,
   resetSessionFlowRun,
   saveSessionFlowGraph,
   saveSessionFlowYAML,
@@ -56,7 +62,9 @@ import {
   useSessionFlowDetail,
   useSessionFlowSSE,
   useSessionTemplateDetail,
+  type ContextNote,
   type EdgeSpec,
+  type LocalFSListResponse,
   type NodeKind,
   type NodePreset,
   type NodeSpec,
@@ -75,6 +83,8 @@ const EFFORTS_BY_HARNESS: Record<string, string[]> = {
   codex: ['low', 'medium', 'high', 'xhigh'],
   agy: ['low', 'medium', 'high', 'xhigh', 'max'],
 };
+
+type LeftShelfMode = 'contexts' | 'presets' | null;
 
 function statusLabel(st?: RunStatus): { text: string; cls: string } {
   switch (st) {
@@ -111,10 +121,10 @@ function statusLabel(st?: RunStatus): { text: string; cls: string } {
   }
 }
 
-function nextUniqueNodeId(nodes: NodeSpec[], prefix: string): string {
+function nextUniqueId(existingIds: Iterable<string>, prefix: string): string {
   const cleanPrefix =
-    prefix.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'node';
-  const used = new Set(nodes.map((n) => n.id));
+    prefix.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'item';
+  const used = new Set(existingIds);
   for (let i = 1; i < 999; i++) {
     const cand = `${cleanPrefix}_${i}`;
     if (!used.has(cand)) return cand;
@@ -149,7 +159,9 @@ export default function SessionCanvasPage(): React.ReactElement {
   const docLoading = isTemplateMode
     ? templateQuery.isLoading
     : sessionQuery.isLoading;
-  const runState = isTemplateMode ? null : (sessionQuery.data?.runState ?? null);
+  const runState = isTemplateMode
+    ? null
+    : (sessionQuery.data?.runState ?? null);
 
   const [graph, setGraph] = useState<SessionGraph | null>(null);
   const [saving, setSaving] = useState(false);
@@ -159,24 +171,30 @@ export default function SessionCanvasPage(): React.ReactElement {
   const [yamlDraft, setYamlDraft] = useState('');
   const [customModelTyping, setCustomModelTyping] = useState(false);
 
-  // Node Presets shelf & pointer-drag state (collapsed when empty so canvas stays clean)
-  const [presetsOpen, setPresetsOpen] = useState(false);
-  const presetsAutoOpenedRef = useRef(false);
-  useEffect(() => {
-    if (
-      !presetsAutoOpenedRef.current &&
-      (presetsData?.presets?.length ?? 0) > 0
-    ) {
-      presetsAutoOpenedRef.current = true;
-      setPresetsOpen(true);
-      setPan((p) => (p.x < 120 ? { ...p, x: 245 } : p));
-    }
-  }, [presetsData?.presets?.length]);
+  // Unified left shelf: 'contexts' (资料便签) | 'presets' (预制节点) | null
+  const [leftShelf, setLeftShelf] = useState<LeftShelfMode>(null);
+  const shelfAutoInitRef = useRef(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+
+  // Local path quick-picker inside a Context Note
+  const [fsPickerNoteId, setFsPickerNoteId] = useState<string | null>(null);
+  const [fsListing, setFsListing] = useState<LocalFSListResponse | null>(null);
+  const [fsLoading, setFsLoading] = useState(false);
+
+  // Pointer drag state for Node Presets and Context Notes
   const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<
     string | null
   >(null);
   const [draggingPreset, setDraggingPreset] = useState<{
     preset: NodePreset;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    moved: boolean;
+  } | null>(null);
+  const [draggingNote, setDraggingNote] = useState<{
+    note: ContextNote;
     startX: number;
     startY: number;
     clientX: number;
@@ -293,9 +311,12 @@ export default function SessionCanvasPage(): React.ReactElement {
       lastDocKeyRef.current = key;
       lastServerYamlRef.current = '';
       pendingSaveRef.current = null;
+      shelfAutoInitRef.current = false;
       setGraph(null);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
+      setEditingNoteId(null);
+      setFsPickerNoteId(null);
     }
   }, [activeDocId, isTemplateMode]);
 
@@ -309,11 +330,25 @@ export default function SessionCanvasPage(): React.ReactElement {
     }
   }, [docData?.graph, docData?.yaml]);
 
+  // Auto-open left shelf once only if the session has notes or the user has saved presets
+  useEffect(() => {
+    if (shelfAutoInitRef.current || !graph) return;
+    const noteLen = graph.contexts?.length ?? 0;
+    const presetLen = presetsData?.presets?.length ?? 0;
+    if (noteLen > 0) {
+      shelfAutoInitRef.current = true;
+      setLeftShelf('contexts');
+      setPan((p) => (p.x < 140 ? { ...p, x: 295 } : p));
+    } else if (presetLen > 0) {
+      shelfAutoInitRef.current = true;
+      setLeftShelf('presets');
+      setPan((p) => (p.x < 140 ? { ...p, x: 260 } : p));
+    }
+  }, [graph, presetsData?.presets?.length]);
+
   useEffect(() => {
     if (graph?.title) {
-      appBar.setTitle(
-        isTemplateMode ? `[模板] ${graph.title}` : graph.title
-      );
+      appBar.setTitle(isTemplateMode ? `[模板] ${graph.title}` : graph.title);
     }
   }, [appBar, graph?.title, isTemplateMode]);
 
@@ -356,7 +391,10 @@ export default function SessionCanvasPage(): React.ReactElement {
       if (!graph) return;
       const prefix =
         preset.kind === 'human' ? 'human' : preset.harness || 'codex';
-      const newId = nextUniqueNodeId(graph.nodes, prefix);
+      const newId = nextUniqueId(
+        graph.nodes.map((n) => n.id),
+        prefix
+      );
 
       let x = dropPosition?.x;
       let y = dropPosition?.y;
@@ -419,7 +457,42 @@ export default function SessionCanvasPage(): React.ReactElement {
     [graph, selectedNodeId, updateGraph]
   );
 
-  // Global mouse move/up handlers for node drag, canvas pan, edge connect, and preset drag-in!
+  const attachContextNoteToNode = useCallback(
+    (noteId: string, nodeId: string) => {
+      updateGraph(
+        (prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) => {
+            if (n.id !== nodeId || n.kind === 'human') return n;
+            const cur = n.contexts ?? [];
+            if (cur.includes(noteId)) return n;
+            return { ...n, contexts: [...cur, noteId] };
+          }),
+        }),
+        true
+      );
+    },
+    [updateGraph]
+  );
+
+  const toggleNodeContextNote = (nodeId: string, noteId: string) => {
+    updateGraph(
+      (prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          const cur = n.contexts ?? [];
+          const next = cur.includes(noteId)
+            ? cur.filter((id) => id !== noteId)
+            : [...cur, noteId];
+          return { ...n, contexts: next };
+        }),
+      }),
+      true
+    );
+  };
+
+  // Global mouse move/up handlers for node drag, canvas pan, edge connect, preset drag, and context-note drag!
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (draggingPreset) {
@@ -428,6 +501,18 @@ export default function SessionCanvasPage(): React.ReactElement {
         const moved =
           draggingPreset.moved || Math.abs(dx) > 5 || Math.abs(dy) > 5;
         setDraggingPreset((prev) =>
+          prev
+            ? { ...prev, clientX: e.clientX, clientY: e.clientY, moved }
+            : null
+        );
+        return;
+      }
+      if (draggingNote) {
+        const dx = e.clientX - draggingNote.startX;
+        const dy = e.clientY - draggingNote.startY;
+        const moved =
+          draggingNote.moved || Math.abs(dx) > 5 || Math.abs(dy) > 5;
+        setDraggingNote((prev) =>
           prev
             ? { ...prev, clientX: e.clientX, clientY: e.clientY, moved }
             : null
@@ -477,7 +562,6 @@ export default function SessionCanvasPage(): React.ReactElement {
         const current = draggingPreset;
         setDraggingPreset(null);
         if (!current.moved) {
-          // Single click on preset card -> auto-insert onto canvas!
           insertPresetNode(current.preset);
         } else {
           const rect = canvasRef.current?.getBoundingClientRect();
@@ -495,6 +579,10 @@ export default function SessionCanvasPage(): React.ReactElement {
             });
           }
         }
+        return;
+      }
+      if (draggingNote) {
+        setDraggingNote(null);
         return;
       }
       if (panDragRef.current) {
@@ -522,6 +610,7 @@ export default function SessionCanvasPage(): React.ReactElement {
     zoom,
     connectingFrom,
     draggingPreset,
+    draggingNote,
     clientToCanvas,
     flushSave,
     graph,
@@ -550,6 +639,112 @@ export default function SessionCanvasPage(): React.ReactElement {
     );
   };
 
+  // --- Context Notes Actions ---
+  const handleAddContextNote = (attachToNodeId?: string) => {
+    if (!graph) return;
+    const existing = (graph.contexts ?? []).map((c) => c.id);
+    const newId = nextUniqueId(existing, 'ctx');
+    const newNote: ContextNote = {
+      id: newId,
+      title: '新便签',
+      content: '',
+      global: !attachToNodeId, // default to global unless explicitly created from a specific node!
+    };
+    updateGraph(
+      (prev) => ({
+        ...prev,
+        contexts: [...(prev.contexts ?? []), newNote],
+        nodes: attachToNodeId
+          ? prev.nodes.map((n) =>
+              n.id === attachToNodeId && n.kind !== 'human'
+                ? { ...n, contexts: [...(n.contexts ?? []), newId] }
+                : n
+            )
+          : prev.nodes,
+      }),
+      true
+    );
+    setLeftShelf('contexts');
+    setEditingNoteId(newId);
+    setPan((p) => (p.x < 140 ? { ...p, x: 295 } : p));
+  };
+
+  const handleUpdateContextNote = (
+    noteId: string,
+    patch: Partial<ContextNote>,
+    immediate = false
+  ) => {
+    updateGraph(
+      (prev) => ({
+        ...prev,
+        contexts: (prev.contexts ?? []).map((c) =>
+          c.id === noteId ? { ...c, ...patch } : c
+        ),
+      }),
+      immediate
+    );
+  };
+
+  const handleDeleteContextNote = (noteId: string) => {
+    updateGraph(
+      (prev) => ({
+        ...prev,
+        contexts: (prev.contexts ?? []).filter((c) => c.id !== noteId),
+        nodes: prev.nodes.map((n) =>
+          n.contexts?.includes(noteId)
+            ? { ...n, contexts: n.contexts.filter((id) => id !== noteId) }
+            : n
+        ),
+      }),
+      true
+    );
+    if (editingNoteId === noteId) setEditingNoteId(null);
+    if (fsPickerNoteId === noteId) setFsPickerNoteId(null);
+  };
+
+  const loadFSDir = async (dir?: string) => {
+    setFsLoading(true);
+    try {
+      const res = await listLocalFS(dir);
+      setFsListing(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), {
+        variant: 'info',
+      });
+    } finally {
+      setFsLoading(false);
+    }
+  };
+
+  const toggleFSPicker = (noteId: string) => {
+    if (fsPickerNoteId === noteId) {
+      setFsPickerNoteId(null);
+      return;
+    }
+    setFsPickerNoteId(noteId);
+    void loadFSDir(graph?.workingDir || undefined);
+  };
+
+  const insertPathIntoNote = (
+    note: ContextNote,
+    path: string,
+    baseName: string,
+    isDir: boolean
+  ) => {
+    const prefix = isDir ? `参考目录：${path}` : `文档路径：${path}`;
+    const nextContent = note.content.trim()
+      ? `${note.content.trim()}\n${prefix}`
+      : prefix;
+    const nextTitle =
+      !note.title.trim() || note.title === '新便签' ? baseName : note.title;
+    handleUpdateContextNote(note.id, {
+      title: nextTitle,
+      content: nextContent,
+    });
+    setFsPickerNoteId(null);
+  };
+
+  // --- Presets & Templates Actions ---
   const handleSaveNodeAsPreset = async (node: NodeSpec) => {
     try {
       await upsertNodePreset({
@@ -562,7 +757,7 @@ export default function SessionCanvasPage(): React.ReactElement {
         isolateContext: node.isolateContext || undefined,
       });
       await mutatePresets();
-      setPresetsOpen(true);
+      setLeftShelf('presets');
       showToast(`已将「${node.name}」存入预制节点库，可随时拖入任意画布`, {
         variant: 'info',
       });
@@ -704,7 +899,7 @@ export default function SessionCanvasPage(): React.ReactElement {
       }),
       true
     );
-    setPan({ x: presetsOpen ? 245 : 30, y: 24 });
+    setPan({ x: leftShelf ? 295 : 40, y: 24 });
     setZoom(1);
   };
 
@@ -763,6 +958,7 @@ export default function SessionCanvasPage(): React.ReactElement {
   const runMeta = statusLabel(runState?.status);
   const isRunning = runState?.status === 'running';
   const presets = presetsData?.presets ?? [];
+  const contextNotes = graph?.contexts ?? [];
 
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -1099,14 +1295,35 @@ export default function SessionCanvasPage(): React.ReactElement {
           data-canvas-bg="1"
           className="relative min-h-0 flex-1 select-none overflow-hidden bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:20px_20px]"
         >
-          {/* Top-Left Floating Toolbar (Only Presets + Codex + AGY + Human, NO Shell) */}
+          {/* Top-Left Floating Toolbar */}
           <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1.5 shadow-sm backdrop-blur">
             <button
               type="button"
-              onClick={() => setPresetsOpen((v) => !v)}
+              onClick={() =>
+                setLeftShelf((cur) => (cur === 'contexts' ? null : 'contexts'))
+              }
+              title="管理本 Session 的常驻参考资料（Spec、PR、参考仓库等），可全局生效或拖拽挂到具体节点"
               className={cn(
                 'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                presetsOpen
+                leftShelf === 'contexts'
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : contextNotes.length > 0
+                    ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-border bg-background text-foreground hover:bg-muted'
+              )}
+            >
+              <Paperclip size={12} />
+              资料便签 ({contextNotes.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setLeftShelf((cur) => (cur === 'presets' ? null : 'presets'))
+              }
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                leftShelf === 'presets'
                   ? 'border-primary/40 bg-primary/15 text-primary'
                   : 'border-border bg-background text-foreground hover:bg-muted'
               )}
@@ -1160,7 +1377,7 @@ export default function SessionCanvasPage(): React.ReactElement {
             <button
               type="button"
               onClick={() => {
-                setPan({ x: presetsOpen ? 245 : 30, y: 24 });
+                setPan({ x: leftShelf ? 295 : 40, y: 24 });
                 setZoom(1);
               }}
               title="重置缩放与视角"
@@ -1171,8 +1388,354 @@ export default function SessionCanvasPage(): React.ReactElement {
             </button>
           </div>
 
-          {/* Left Draggable Node Presets Shelf ("让我可以直接拉进来") */}
-          {presetsOpen && (
+          {/* Left Shelf Mode 1: Session Context Notes Pool ("轻量便签池，按需挂给不同节点") */}
+          {leftShelf === 'contexts' && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute left-3 top-14 z-20 flex max-h-[calc(100%-96px)] w-68 flex-col rounded-xl border border-border bg-card/95 shadow-md backdrop-blur"
+            >
+              <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                <div>
+                  <div className="text-xs font-semibold text-foreground">
+                    Session 资料便签
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    设「全局」或直接拖到某个节点挂载
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAddContextNote()}
+                    className="inline-flex items-center gap-0.5 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
+                  >
+                    <Plus size={12} />
+                    便签
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftShelf(null)}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 overflow-y-auto p-2">
+                {contextNotes.length === 0 ? (
+                  <div className="px-2 py-5 text-center text-[11px] text-muted-foreground">
+                    <p>可放 Spec 文档路径、PR 链接、参考项目目录等。</p>
+                    <button
+                      type="button"
+                      onClick={() => handleAddContextNote()}
+                      className="mt-2 inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+                    >
+                      <Plus size={12} />
+                      添加第一条便签
+                    </button>
+                  </div>
+                ) : (
+                  contextNotes.map((note) => {
+                    const isEditing = editingNoteId === note.id;
+                    const usedCount = graph.nodes.filter(
+                      (n) =>
+                        n.kind !== 'human' &&
+                        (note.global || n.contexts?.includes(note.id))
+                    ).length;
+
+                    return (
+                      <div
+                        key={note.id}
+                        className={cn(
+                          'rounded-lg border bg-background/90 p-2 transition-colors',
+                          isEditing
+                            ? 'border-emerald-500/60 shadow-2xs'
+                            : 'border-border hover:border-emerald-500/40'
+                        )}
+                      >
+                        {/* Card Top Bar */}
+                        <div className="flex items-center justify-between gap-1">
+                          <div
+                            title="按住拖到画布上的 Agent 节点即可挂载；单击展开编辑"
+                            onMouseDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              setDraggingNote({
+                                note,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                clientX: e.clientX,
+                                clientY: e.clientY,
+                                moved: false,
+                              });
+                            }}
+                            onClick={() =>
+                              setEditingNoteId((cur) =>
+                                cur === note.id ? null : note.id
+                              )
+                            }
+                            className="flex min-w-0 flex-1 cursor-grab items-center gap-1 active:cursor-grabbing"
+                          >
+                            <GripVertical
+                              size={12}
+                              className="shrink-0 text-muted-foreground/60"
+                            />
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {note.title || note.id}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              title={
+                                note.global
+                                  ? '当前全局生效（所有 Agent 都读）；点击改为按需挂载'
+                                  : '当前按需挂载（仅勾选或拖入的节点读）；点击改为全局'
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUpdateContextNote(
+                                  note.id,
+                                  { global: !note.global },
+                                  true
+                                );
+                              }}
+                              className={cn(
+                                'inline-flex items-center gap-0.5 rounded border px-1.5 py-0.2 text-[10px] font-medium transition-colors',
+                                note.global
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-border bg-muted text-muted-foreground hover:text-foreground'
+                              )}
+                            >
+                              {note.global ? (
+                                <>
+                                  <Globe size={9} />
+                                  全局
+                                </>
+                              ) : (
+                                <>按需 · {usedCount}</>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              title="删除此便签"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteContextNote(note.id);
+                              }}
+                              className="rounded px-1 text-xs text-muted-foreground hover:bg-rose-500/10 hover:text-rose-500"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Preview when collapsed */}
+                        {!isEditing && (
+                          <div
+                            onClick={() => setEditingNoteId(note.id)}
+                            className="mt-1 cursor-pointer line-clamp-2 whitespace-pre-wrap text-[11px] leading-snug text-muted-foreground"
+                          >
+                            {note.content.trim() || '点击填写路径、链接或说明…'}
+                          </div>
+                        )}
+
+                        {/* Inline Editor when expanded */}
+                        {isEditing && (
+                          <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+                            <input
+                              type="text"
+                              value={note.title}
+                              onChange={(e) =>
+                                handleUpdateContextNote(note.id, {
+                                  title: e.target.value,
+                                })
+                              }
+                              placeholder="便签名称（如 Spec / PR #12 / 参考 sglang）"
+                              className="h-7 w-full rounded border border-border bg-card px-2 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
+                            />
+                            <textarea
+                              rows={3}
+                              value={note.content}
+                              onChange={(e) =>
+                                handleUpdateContextNote(note.id, {
+                                  content: e.target.value,
+                                })
+                              }
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                // Support dropping a local .md / .txt file or text snippet straight into the note!
+                                const file = e.dataTransfer.files?.[0];
+                                if (file && file.size <= 128 * 1024) {
+                                  e.preventDefault();
+                                  const reader = new FileReader();
+                                  reader.onload = () => {
+                                    const txt = String(reader.result ?? '');
+                                    const nextTitle =
+                                      note.title === '新便签'
+                                        ? file.name
+                                        : note.title;
+                                    handleUpdateContextNote(note.id, {
+                                      title: nextTitle,
+                                      content: note.content.trim()
+                                        ? `${note.content.trim()}\n\n${txt}`
+                                        : txt,
+                                    });
+                                  };
+                                  reader.readAsText(file);
+                                }
+                              }}
+                              placeholder="写本地文件路径、参考仓库目录、PR 链接或几句背景说明（Agent 会直接作为 Prompt 看到）…"
+                              className="w-full resize-y rounded border border-border bg-card p-2 text-[11px] leading-relaxed text-foreground focus:border-primary focus:outline-none"
+                            />
+
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => toggleFSPicker(note.id)}
+                                className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-muted"
+                              >
+                                <FolderOpen size={11} />
+                                {fsPickerNoteId === note.id
+                                  ? '收起路径选择'
+                                  : '+ 选本机文件/目录'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteId(null)}
+                                className="text-[10px] text-muted-foreground hover:text-foreground"
+                              >
+                                收起
+                              </button>
+                            </div>
+
+                            {/* Compact Inline Local File / Folder Picker */}
+                            {fsPickerNoteId === note.id && (
+                              <div className="space-y-1 rounded-md border border-border bg-card p-1.5 text-[11px]">
+                                <div className="flex items-center justify-between gap-1 border-b border-border pb-1">
+                                  <span
+                                    title={fsListing?.dir}
+                                    className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
+                                  >
+                                    {fsListing?.dir ?? '加载中…'}
+                                  </span>
+                                  {fsListing?.parent &&
+                                    fsListing.parent !== fsListing.dir && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void loadFSDir(fsListing.parent)
+                                        }
+                                        className="shrink-0 rounded bg-muted px-1.5 py-0.2 text-[10px] text-foreground hover:bg-muted/80"
+                                      >
+                                        上级
+                                      </button>
+                                    )}
+                                  {fsListing?.dir && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        insertPathIntoNote(
+                                          note,
+                                          fsListing.dir,
+                                          fsListing.dir
+                                            .split('/')
+                                            .filter(Boolean)
+                                            .pop() || '参考目录',
+                                          true
+                                        )
+                                      }
+                                      className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                                    >
+                                      选当前目录
+                                    </button>
+                                  )}
+                                </div>
+
+                                {fsLoading ? (
+                                  <div className="flex items-center justify-center py-3 text-[10px] text-muted-foreground">
+                                    <Loader2
+                                      size={12}
+                                      className="mr-1 animate-spin"
+                                    />
+                                    读取中…
+                                  </div>
+                                ) : (
+                                  <div className="max-h-36 space-y-0.5 overflow-y-auto">
+                                    {(fsListing?.entries ?? []).map((ent) => (
+                                      <div
+                                        key={ent.path}
+                                        className="flex items-center justify-between gap-1 rounded px-1 py-0.5 hover:bg-muted"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (ent.isDir) {
+                                              void loadFSDir(ent.path);
+                                            } else {
+                                              insertPathIntoNote(
+                                                note,
+                                                ent.path,
+                                                ent.name,
+                                                false
+                                              );
+                                            }
+                                          }}
+                                          className="flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] text-foreground"
+                                        >
+                                          {ent.isDir ? (
+                                            <Folder
+                                              size={11}
+                                              className="shrink-0 text-amber-500"
+                                            />
+                                          ) : (
+                                            <FileText
+                                              size={11}
+                                              className="shrink-0 text-muted-foreground"
+                                            />
+                                          )}
+                                          <span className="truncate">
+                                            {ent.name}
+                                          </span>
+                                        </button>
+
+                                        {ent.isDir && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              insertPathIntoNote(
+                                                note,
+                                                ent.path,
+                                                ent.name,
+                                                true
+                                              )
+                                            }
+                                            className="shrink-0 rounded px-1.5 py-0.2 text-[10px] text-primary hover:bg-primary/10"
+                                          >
+                                            引入目录
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Left Shelf Mode 2: Draggable Node Presets Shelf */}
+          {leftShelf === 'presets' && (
             <div
               onMouseDown={(e) => e.stopPropagation()}
               className="absolute left-3 top-14 z-20 flex max-h-[calc(100%-96px)] w-56 flex-col rounded-xl border border-border bg-card/95 shadow-md backdrop-blur"
@@ -1188,7 +1751,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPresetsOpen(false)}
+                  onClick={() => setLeftShelf(null)}
                   className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
                   <X size={13} />
@@ -1463,6 +2026,12 @@ export default function SessionCanvasPage(): React.ReactElement {
                   ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
                   : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30';
 
+              const attachedNotes = isHuman
+                ? []
+                : contextNotes.filter(
+                    (c) => Boolean(c.global) || node.contexts?.includes(c.id)
+                  );
+
               return (
                 <div
                   key={node.id}
@@ -1486,6 +2055,16 @@ export default function SessionCanvasPage(): React.ReactElement {
                     };
                   }}
                   onMouseUp={(e) => {
+                    if (draggingNote?.moved && !isHuman) {
+                      e.stopPropagation();
+                      attachContextNoteToNode(draggingNote.note.id, node.id);
+                      setDraggingNote(null);
+                      showToast(
+                        `已将资料「${draggingNote.note.title}」挂载到节点「${node.name}」`,
+                        { variant: 'info' }
+                      );
+                      return;
+                    }
                     if (connectingFrom && connectingFrom.fromId !== node.id) {
                       e.stopPropagation();
                       handleConnectNodes(connectingFrom.fromId, node.id);
@@ -1497,6 +2076,9 @@ export default function SessionCanvasPage(): React.ReactElement {
                     isSelected
                       ? 'border-primary ring-2 ring-primary/25 shadow-md'
                       : 'border-border hover:border-primary/50',
+                    draggingNote?.moved &&
+                      !isHuman &&
+                      'hover:border-emerald-500 hover:ring-2 hover:ring-emerald-500/30',
                     isNodeWaiting &&
                       'border-amber-500 ring-2 ring-amber-500/30',
                     isNodeRunning && 'border-blue-500 ring-2 ring-blue-500/25',
@@ -1576,7 +2158,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   </div>
 
-                  {/* Middle: Node Name + Model */}
+                  {/* Middle: Node Name + Model + Prompt */}
                   <div className="mt-1.5">
                     <div className="truncate text-xs font-semibold text-foreground">
                       {node.name}
@@ -1594,12 +2176,42 @@ export default function SessionCanvasPage(): React.ReactElement {
                           : '点击在右侧填写指令…'}
                     </div>
                   </div>
+
+                  {/* Attached Context Notes Chips on Card */}
+                  {attachedNotes.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1 border-t border-border/50 pt-1.5">
+                      {attachedNotes.slice(0, 3).map((cnote) => (
+                        <span
+                          key={cnote.id}
+                          title={cnote.content}
+                          className={cn(
+                            'inline-flex max-w-[100px] items-center gap-0.5 truncate rounded px-1.5 py-0.2 text-[9px] font-medium',
+                            cnote.global
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-violet-500/12 text-violet-700 dark:text-violet-300'
+                          )}
+                        >
+                          {cnote.global ? (
+                            <Globe size={8} className="shrink-0" />
+                          ) : (
+                            <Paperclip size={8} className="shrink-0" />
+                          )}
+                          <span className="truncate">{cnote.title}</span>
+                        </span>
+                      ))}
+                      {attachedNotes.length > 3 && (
+                        <span className="rounded bg-muted px-1 text-[9px] text-muted-foreground">
+                          +{attachedNotes.length - 3}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* Floating Ghost Card while dragging a Preset onto the Canvas */}
+          {/* Floating Ghost Card while dragging a Node Preset */}
           {draggingPreset?.moved && (
             <div
               style={{
@@ -1618,9 +2230,23 @@ export default function SessionCanvasPage(): React.ReactElement {
             </div>
           )}
 
+          {/* Floating Ghost Pill while dragging a Context Note onto a Node */}
+          {draggingNote?.moved && (
+            <div
+              style={{
+                left: `${draggingNote.clientX + 12}px`,
+                top: `${draggingNote.clientY - 14}px`,
+              }}
+              className="pointer-events-none fixed z-50 inline-flex items-center gap-1.5 rounded-full border-2 border-emerald-500 bg-card/95 px-3 py-1 text-xs font-semibold text-emerald-700 shadow-lg dark:text-emerald-300"
+            >
+              <Paperclip size={12} />
+              拖到目标 Agent 节点松手挂载「{draggingNote.note.title}」
+            </div>
+          )}
+
           {/* Bottom Subtle Hint */}
           <div className="pointer-events-none absolute bottom-2.5 right-3 rounded-md bg-card/85 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur">
-            从左侧拖入预制节点 · 拖拽节点右侧 ● 连线或连回前序节点构成循环 · 单击节点在右侧改模型与 Prompt
+            左上角「资料便签」可放 Spec / PR / 参考目录并按需挂给节点 · 拖拽节点右侧 ● 连线或连循环回边
           </div>
         </div>
 
@@ -1656,7 +2282,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      title="把当前节点配置存入左侧预制节点库，方便以后直接拖进来用"
+                      title="把当前节点配置存入预制节点库，方便以后直接拖进来用"
                       onClick={() => void handleSaveNodeAsPreset(selectedNode)}
                       className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted"
                     >
@@ -1861,7 +2487,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   </div>
 
-                  {/* 3. Agent Config: Harness (Codex / AGY) + Specific Model + Effort */}
+                  {/* 3. Agent Config: Harness + Model + Effort */}
                   {selectedNode.kind !== 'human' && (
                     <>
                       <div className="space-y-1.5">
@@ -2033,7 +2659,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                         : 'Prompt 指令'}
                     </label>
                     <textarea
-                      rows={selectedNode.kind === 'human' ? 2 : 6}
+                      rows={selectedNode.kind === 'human' ? 2 : 5}
                       value={selectedNode.prompt ?? ''}
                       onChange={(e) =>
                         updateGraph((prev) => ({
@@ -2048,13 +2674,93 @@ export default function SessionCanvasPage(): React.ReactElement {
                       placeholder={
                         selectedNode.kind === 'human'
                           ? '可选：提示你自己在这里检查什么'
-                          : '直接写这个节点要做的事（上游人类或 Agent 的输出会自动交接给它读）…'
+                          : '直接写这个节点要做的事（挂载的资料便签和上游输出都会自动拼给它读）…'
                       }
                       className="w-full resize-y rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                     />
                   </div>
 
-                  {/* 5. Automatic Upstream Handoff Summary */}
+                  {/* 5. Attached Session Context Notes (Tag Toggles!) */}
+                  {selectedNode.kind !== 'human' && (
+                    <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-foreground">
+                          挂载 Session 资料便签
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddContextNote(selectedNode.id)}
+                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+                        >
+                          <Plus size={11} />
+                          新建并挂载
+                        </button>
+                      </div>
+
+                      {contextNotes.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          本 Session 还没有资料便签。可点右上「+ 新建并挂载」添加 Spec 路径、PR 链接或参考仓库。
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {contextNotes.map((cnote) => {
+                            const isGlobal = Boolean(cnote.global);
+                            const isAttached =
+                              isGlobal ||
+                              Boolean(
+                                selectedNode.contexts?.includes(cnote.id)
+                              );
+                            return (
+                              <button
+                                key={cnote.id}
+                                type="button"
+                                title={
+                                  isGlobal
+                                    ? `${cnote.content || cnote.title}（全局便签，点击可在左侧编辑）`
+                                    : `${cnote.content || cnote.title}（点击挂载/取消挂载到本节点）`
+                                }
+                                onClick={() => {
+                                  if (isGlobal) {
+                                    setLeftShelf('contexts');
+                                    setEditingNoteId(cnote.id);
+                                  } else {
+                                    toggleNodeContextNote(
+                                      selectedNode.id,
+                                      cnote.id
+                                    );
+                                  }
+                                }}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                                  isGlobal
+                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : isAttached
+                                      ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                                )}
+                              >
+                                {isGlobal ? (
+                                  <Globe size={10} />
+                                ) : (
+                                  <Paperclip size={10} />
+                                )}
+                                <span className="max-w-[150px] truncate">
+                                  {cnote.title}
+                                </span>
+                                {isGlobal && (
+                                  <span className="text-[9px] opacity-75">
+                                    全局
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 6. Automatic Upstream Handoff Summary */}
                   {selectedNode.kind !== 'human' && (
                     <div className="rounded-lg border border-border bg-muted/25 p-2.5">
                       <div className="flex items-center justify-between">
@@ -2087,7 +2793,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                       </div>
                       <p className="mt-1 text-[11px] text-muted-foreground">
                         {selectedNode.isolateContext
-                          ? '已关闭自动交接：该节点仅使用自身 Prompt。'
+                          ? '已关闭上游交接：仅读取自身 Prompt 与上方挂载的资料便签。'
                           : incomingNodes.length > 0
                             ? `自动把上游 ${incomingNodes.map((n) => `「${n.name}」`).join('、')} 的最新输出（含循环反馈）拼入上下文。`
                             : '当前为起始节点，无上游节点；若后续连入回边，循环时会自动读取回跳来源的输出。'}
@@ -2095,7 +2801,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     </div>
                   )}
 
-                  {/* 6. Outgoing Edges & Loop Branches Manager */}
+                  {/* 7. Outgoing Edges & Loop Branches Manager */}
                   <div className="space-y-2 rounded-lg border border-border bg-muted/15 p-2.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-medium text-foreground">
@@ -2206,7 +2912,7 @@ export default function SessionCanvasPage(): React.ReactElement {
                     )}
                   </div>
 
-                  {/* 7. Output & Multi-Round History Viewer */}
+                  {/* 8. Output & Multi-Round History Viewer */}
                   {!isTemplateMode &&
                     selectedNodeRun &&
                     (selectedNodeRun.iterations > 0 ||
@@ -2252,9 +2958,9 @@ export default function SessionCanvasPage(): React.ReactElement {
                         {activeHistoryRecord?.handoffIn && (
                           <details className="rounded border border-border bg-card p-2 text-[11px]">
                             <summary className="cursor-pointer font-medium text-muted-foreground">
-                              查看本轮自动读取的上游交接输入
+                              查看本轮自动注入的资料便签与上游交接
                             </summary>
-                            <pre className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] text-muted-foreground">
+                            <pre className="mt-1.5 max-h-44 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] text-muted-foreground">
                               {activeHistoryRecord.handoffIn}
                             </pre>
                           </details>

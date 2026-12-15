@@ -241,3 +241,44 @@ func TestNodePresetsAndSessionTemplates(t *testing.T) {
 	assert.Equal(t, dir+"/workspace", sessGraph.WorkingDir)
 	assert.Len(t, sessGraph.Nodes, 2)
 }
+
+func TestContextNotesGlobalAndPerNodeAttachment(t *testing.T) {
+	dir := t.TempDir()
+	promptsByHarness := map[string]string{}
+	fake := &fakeCLI{}
+	fake.fn = func(_ int, req AgentExecRequest) (string, string, error) {
+		promptsByHarness[req.Harness] = req.Prompt
+		return "done", "sid-" + req.Harness, nil
+	}
+
+	eng, err := NewEngine(dir+"/sessions", dir+"/runs", dir, fake)
+	require.NoError(t, err)
+
+	_, _, err = eng.SaveSessionGraph("ctx-demo", SessionGraph{
+		Title: "资料便签按需挂载测试",
+		Contexts: []ContextNote{
+			{ID: "spec", Title: "Spec 文档", Content: "/workspace/notes/spec.md", Global: true},
+			{ID: "ref_repo", Title: "参考 sglang", Content: "/workspace/sglang（参考 attention）", Global: false},
+		},
+		Nodes: []NodeSpec{
+			{ID: "research", Name: "调研节点", Kind: NodeKindAgent, Harness: "agy", Contexts: []string{"ref_repo"}, Prompt: "做调研"},
+			{ID: "review", Name: "普通审查", Kind: NodeKindAgent, Harness: "codex", Prompt: "做审查"},
+		},
+		Edges: []EdgeSpec{
+			{From: "research", To: "review"},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = eng.StartRun("ctx-demo", "", false)
+	require.NoError(t, err)
+	waitForStatus(t, eng, "ctx-demo", RunStatusSucceeded)
+
+	// research (agy) sees BOTH global spec AND attached ref_repo
+	assert.Contains(t, promptsByHarness["agy"], "/workspace/notes/spec.md")
+	assert.Contains(t, promptsByHarness["agy"], "/workspace/sglang")
+
+	// review (codex) sees ONLY global spec, NOT ref_repo
+	assert.Contains(t, promptsByHarness["codex"], "/workspace/notes/spec.md")
+	assert.NotContains(t, promptsByHarness["codex"], "/workspace/sglang")
+}

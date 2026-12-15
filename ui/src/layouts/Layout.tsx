@@ -10,7 +10,6 @@ import { MissingProjectBanner } from '@/components/project/MissingProjectBanner'
 import { ProjectSelector } from '@/components/project/ProjectSelector';
 import { SchedulerPauseBanner } from '@/components/SchedulerPauseBanner';
 import { TranslationLoadBanner } from '@/components/TranslationLoadBanner';
-import { UpdateBanner } from '@/components/UpdateBanner';
 import { useConfig } from '@/contexts/ConfigContext';
 import { useProjects } from '@/contexts/ProjectContext';
 import {
@@ -134,7 +133,9 @@ function Content({ navbarColor, children }: LayoutProps) {
   // The workflow page draws its own first row and fills the area. The frame
   // takes that shape from the address, before the page has loaded, so that a
   // reload shows no breadcrumb strip and no padding that then go away.
-  const workspaceRoute = /^\/dags\/[^/]+/.test(location.pathname);
+  const workspaceRoute = /^\/(dags|sessions|templates)\/[^/]+/.test(
+    location.pathname
+  );
   const bleed = fullBleed || workspaceRoute;
   const noBreadcrumb = hideBreadcrumb || workspaceRoute;
 
@@ -322,7 +323,6 @@ function Content({ navbarColor, children }: LayoutProps) {
           {!noBreadcrumb && <ContentNavigation pathname={location.pathname} />}
           <DesktopSessionNotice />
           <TranslationLoadBanner />
-          <UpdateBanner />
           {/* The Settings page states these itself, with their actions. */}
           {location.pathname !== '/settings' && (
             <>

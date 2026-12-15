@@ -503,3 +503,76 @@ func (e *Engine) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeHTTPJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+type localFSEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+}
+
+func (e *Engine) handleListLocalFS(w http.ResponseWriter, r *http.Request) {
+	dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	if dir == "" {
+		dir = e.defaultCwd
+	}
+	if strings.HasPrefix(dir, "~/") || dir == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			if dir == "~" {
+				dir = home
+			} else {
+				dir = filepath.Join(home, dir[2:])
+			}
+		}
+	}
+	dir = filepath.Clean(dir)
+	info, err := os.Stat(dir)
+	if err != nil {
+		writeHTTPErr(w, http.StatusBadRequest, fmt.Errorf("无法读取目录 %q: %w", dir, err))
+		return
+	}
+	if !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+
+	rawEntries, err := os.ReadDir(dir)
+	if err != nil {
+		writeHTTPErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	skip := map[string]bool{
+		".git":         true,
+		".DS_Store":    true,
+		"node_modules": true,
+	}
+	var out []localFSEntry
+	for _, ent := range rawEntries {
+		name := ent.Name()
+		if skip[name] {
+			continue
+		}
+		out = append(out, localFSEntry{
+			Name:  name,
+			Path:  filepath.Join(dir, name),
+			IsDir: ent.IsDir(),
+		})
+	}
+	slices.SortFunc(out, func(a, b localFSEntry) int {
+		if a.IsDir != b.IsDir {
+			if a.IsDir {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	if len(out) > 200 {
+		out = out[:200]
+	}
+
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"dir":     dir,
+		"parent":  filepath.Dir(dir),
+		"entries": out,
+	})
+}

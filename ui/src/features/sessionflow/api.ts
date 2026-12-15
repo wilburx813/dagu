@@ -24,6 +24,13 @@ export type RunStatus =
   | 'failed'
   | 'stopped';
 
+export interface ContextNote {
+  id: string;
+  title: string;
+  content: string;
+  global?: boolean;
+}
+
 export interface NodeSpec {
   id: string;
   name: string;
@@ -33,6 +40,7 @@ export interface NodeSpec {
   effort?: string;
   sandbox?: string;
   prompt?: string;
+  contexts?: string[];
   isolateContext?: boolean;
   x?: number;
   y?: number;
@@ -66,6 +74,7 @@ export interface SessionGraph {
   description?: string;
   workingDir?: string;
   maxSteps?: number;
+  contexts?: ContextNote[];
   nodes: NodeSpec[];
   edges: EdgeSpec[];
 }
@@ -159,6 +168,18 @@ export interface TemplateDetailResponse {
 export interface NodePresetListResponse {
   presets: NodePreset[];
   presetsFile: string;
+}
+
+export interface LocalFSEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface LocalFSListResponse {
+  dir: string;
+  parent: string;
+  entries: LocalFSEntry[];
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -394,6 +415,12 @@ export async function deleteNodePreset(
       method: 'DELETE',
     }
   );
+}
+
+export async function listLocalFS(dir?: string): Promise<LocalFSListResponse> {
+  const apiURL = resolveApiURL();
+  const qs = dir ? `?dir=${encodeURIComponent(dir)}` : '';
+  return fetchJSON(`${apiURL}/sessionflow/fs-list${qs}`);
 }
 
 export async function startSessionFlowRun(

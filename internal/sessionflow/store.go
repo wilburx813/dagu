@@ -230,6 +230,7 @@ func (e *Engine) CreateSession(title, workingDir, templateID string) (*SessionGr
 			Description: tpl.Description,
 			WorkingDir:  workDir,
 			MaxSteps:    tpl.MaxSteps,
+			Contexts:    slices.Clone(tpl.Contexts),
 			Nodes:       slices.Clone(tpl.Nodes),
 			Edges:       slices.Clone(tpl.Edges),
 		}
@@ -407,6 +408,7 @@ func (e *Engine) MountRoutes(r chi.Router) {
 	r.Get("/sessions", e.handleListSessions)
 	r.Post("/sessions", e.handleCreateSession)
 	r.Get("/events", e.handleSSE)
+	r.Get("/fs-list", e.handleListLocalFS)
 
 	r.Get("/presets/nodes", e.handleListNodePresets)
 	r.Post("/presets/nodes", e.handleUpsertNodePreset)

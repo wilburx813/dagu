@@ -215,10 +215,19 @@ func (e *Engine) StartRun(sessionID, fromNodeID string, keepState bool) (*RunSta
 
 	initialReady := make(map[string]*pendingActivation)
 	if fromNodeID != "" {
-		if !hasNode(graph, fromNodeID) {
-			return nil, fmt.Errorf("指定的起始节点 %q 不存在", fromNodeID)
+		for _, rawTarget := range strings.Split(fromNodeID, ",") {
+			target := strings.TrimSpace(rawTarget)
+			if target == "" {
+				continue
+			}
+			if !hasNode(graph, target) {
+				return nil, fmt.Errorf("指定的起始节点 %q 不存在", target)
+			}
+			initialReady[target] = &pendingActivation{viaLoop: true}
 		}
-		initialReady[fromNodeID] = &pendingActivation{viaLoop: true}
+		if len(initialReady) == 0 {
+			return nil, fmt.Errorf("未指定有效的起始节点")
+		}
 	} else {
 		entries := entryNodeIDs(graph)
 		for _, id := range entries {

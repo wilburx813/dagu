@@ -73,6 +73,7 @@ import { useTestRunNotice } from './useTestRunNotice';
 import { useEscInStepYaml } from './useEscInStepYaml';
 import { useOpenStepDetails } from './useOpenStepDetails';
 import { RightColumn } from './RightColumn';
+import { PlannerPanel } from './PlannerPanel';
 import { useRightColumn, type RightColumnTab } from './useRightColumn';
 import { useRightPanelClearance } from './useRightPanelClearance';
 import { runStepGates, useStepCommandHost } from './useStepCommandHost';
@@ -853,6 +854,11 @@ export function WorkspaceCanvas({
           }}
           maximized={columnFills}
           onMaximizedChange={setColumnMaximized}
+          plannerPanel={
+            !standaloneRun ? (
+              <PlannerPanel fileName={fileName} savedSpec={dagData.spec} />
+            ) : undefined
+          }
           workflowRef={setWorkflowRoot}
           yamlRef={setYamlRoot}
           step={panelStep}

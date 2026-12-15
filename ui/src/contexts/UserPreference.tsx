@@ -51,7 +51,7 @@ const defaultPreferences: UserPreferences = {
   logWrap: true,
   logOrder: 'oldToNew',
   theme: 'system',
-  locale: 'en',
+  locale: 'zh-CN',
   localeChosen: false,
   safeMode: false,
   wikiSortField: 'type',
@@ -106,11 +106,7 @@ function loadPreferences(): UserPreferences {
     delete preferences.specViewMode;
     // The workflow page has one body; an old choice of another is dropped.
     delete preferences.workflowPage;
-    // A language other than English was saved only once the user picked it,
-    // before the page recorded the pick.
-    const localeChosen =
-      preferences.localeChosen === true ||
-      (isLocale(preferences.locale) && preferences.locale !== 'en');
+    const localeChosen = preferences.localeChosen === true;
     const migrated = {
       ...defaultPreferences,
       ...preferences,
@@ -118,10 +114,9 @@ function loadPreferences(): UserPreferences {
         ? preferences.logOrder
         : defaultPreferences.logOrder,
       localeChosen,
-      // In the Dagu Desktop window, a saved language that the user did not
-      // pick yields to the app's; a browser keeps it.
+      // Until the user explicitly picks a language, follow defaultLocale() (zh-CN).
       locale:
-        isLocale(preferences.locale) && (localeChosen || !isDesktopSession())
+        isLocale(preferences.locale) && localeChosen
           ? preferences.locale
           : defaultLocale(),
       wikiSortField: isWikiSortField(preferences.wikiSortField)

@@ -119,9 +119,15 @@ const STARTER: Record<string, Record<string, unknown>> = {
   'file.write': { path: 'file.txt', content: 'TODO' },
   'git.checkout': { repository: 'https://example.com/repo.git', path: 'repo' },
   'git.worktree.remove': { path: 'tree' },
-  'harness.run': { prompt: 'TODO', provider: 'claude' },
+  'harness.run': {
+    provider: 'codex',
+    effort: 'high',
+    prompt: '请分析并执行当前步骤任务，直接输出完整 Markdown 结果。',
+  },
   'http.request': { method: 'GET', url: 'https://example.com' },
-  'human.task': { prompt: 'TODO' },
+  'human.task': {
+    prompt: '请审阅上游节点输出，确认通过继续执行或填写意见打回。',
+  },
   'jq.filter': { filter: '.' },
   'js.run': { script: 'return 1;' },
   'k8s.run': { image: 'alpine' },

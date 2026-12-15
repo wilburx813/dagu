@@ -534,7 +534,7 @@ func (e *harnessExecutor) runHostSubprocessOnce(ctx context.Context, cfg provide
 	env := runtime.GetEnv(ctx)
 	tw := executor.NewTailWriterWithEncoding(stderr, 0, env.LogEncodingCharset)
 	e.stderrTail = tw
-	args, stdin, err := cfg.buildInvocation(e.effectivePrompt(), e.script)
+	args, stdin, streamManaged, err := e.buildHostInvocation(cfg, conn, gateway)
 	if err != nil {
 		e.exitCode = 1
 		e.mu.Unlock()
@@ -558,6 +558,7 @@ func (e *harnessExecutor) runHostSubprocessOnce(ctx context.Context, cfg provide
 		e.mu.Unlock()
 		return nil, err
 	}
+	cmd.Env = maybeInjectCodexLocalProxy(cfg.name, conn != nil, cmd.Env)
 	if conn != nil {
 		cmd.Env = conn.environ(cmd.Env)
 	}
@@ -584,6 +585,9 @@ func (e *harnessExecutor) runHostSubprocessOnce(ctx context.Context, cfg provide
 	}
 	if err != nil && conn != nil {
 		return out, conn.failed(err)
+	}
+	if err == nil && streamManaged {
+		return e.extractStreamResult(cfg.name, out)
 	}
 	return out, err
 }

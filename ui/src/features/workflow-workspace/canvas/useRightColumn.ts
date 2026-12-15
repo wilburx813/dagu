@@ -4,37 +4,27 @@
 import { useCallback, useState } from 'react';
 import { LAPTOP_QUERY, matchesQuery } from '@/lib/breakpoints';
 import { writeLocalStorage } from '@/lib/local-storage-migration';
-import {
-  WORKFLOW_PANEL_OPEN_KEY,
-  YAML_PANEL_OPEN_KEY,
-} from './useYamlPanelMemory';
 
-/** Storage key of the right column of the workflow page: 'workflow', 'yaml' or 'none'. */
-export const RIGHT_COLUMN_KEY = 'dagu.workspace.rightColumn';
+/** Storage key of the right column of the workflow page: 'planner', 'workflow', 'yaml' or 'none'. */
+export const RIGHT_COLUMN_KEY = 'dagu.workspace.rightColumn.v2';
 
 /** The tab that the right column shows. */
-export type RightColumnTab = 'workflow' | 'yaml';
+export type RightColumnTab = 'planner' | 'workflow' | 'yaml';
 
 /**
- * The tab that the user left the right column on, in any workflow; null when
- * it was collapsed. Before any choice it reads the panels that the page had
- * before the column, and a laptop shows the YAML.
+ * Defaults to the AI Planner tab so users can immediately orchestrate tasks via
+ * natural language while viewing the live canvas.
  */
 function storedTab(): RightColumnTab | null {
   try {
     const stored = window.localStorage.getItem(RIGHT_COLUMN_KEY);
-    if (stored === 'workflow' || stored === 'yaml') return stored;
+    if (stored === 'planner' || stored === 'workflow' || stored === 'yaml')
+      return stored;
     if (stored === 'none') return null;
-    if (window.localStorage.getItem(WORKFLOW_PANEL_OPEN_KEY) === 'true') {
-      return 'workflow';
-    }
-    const yaml = window.localStorage.getItem(YAML_PANEL_OPEN_KEY);
-    if (yaml !== null) return yaml === 'true' ? 'yaml' : null;
   } catch {
-    // Storage can be unavailable in privacy-restricted browser contexts.
-    return null;
+    return 'planner';
   }
-  return matchesQuery(LAPTOP_QUERY, false) ? 'yaml' : null;
+  return matchesQuery(LAPTOP_QUERY, true) ? 'planner' : null;
 }
 
 /**

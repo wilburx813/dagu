@@ -8,6 +8,7 @@ import {
   Minimize2,
   PanelRightClose,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
@@ -46,6 +47,8 @@ export interface RightColumnProps {
    */
   maximized: boolean;
   onMaximizedChange(maximized: boolean): void;
+  /** The AI Planner chat panel rendered in the 'planner' tab. */
+  plannerPanel?: ReactNode;
   /** The elements that the Workflow panel and the YAML of the file render into. */
   workflowRef(element: HTMLDivElement | null): void;
   yamlRef(element: HTMLDivElement | null): void;
@@ -78,6 +81,7 @@ export function RightColumn({
   onCollapse,
   maximized,
   onMaximizedChange,
+  plannerPanel,
   workflowRef,
   yamlRef,
   step = null,
@@ -123,6 +127,9 @@ export function RightColumn({
             <TabStrip
               label={ts('Workflow and YAML')}
               tabs={[
+                ...(plannerPanel
+                  ? [{ id: 'planner', label: 'AI 编排', icon: Sparkles }]
+                  : []),
                 {
                   id: 'workflow',
                   label: ts('Workflow'),
@@ -144,7 +151,8 @@ export function RightColumn({
               ]}
               value={shown}
               onChange={(id) => {
-                if (id === 'workflow' || id === 'yaml') onSelect(id);
+                if (id === 'planner' || id === 'workflow' || id === 'yaml')
+                  onSelect(id);
               }}
               className="flex-1"
             />
@@ -161,6 +169,13 @@ export function RightColumn({
           </div>
         ) : (
           <div className="flex flex-col items-center gap-1 py-2">
+            {plannerPanel && (
+              <IconButton
+                label="AI 编排"
+                icon={Sparkles}
+                onClick={() => onSelect('planner')}
+              />
+            )}
             <IconButton
               label={ts('Workflow')}
               icon={SlidersHorizontal}
@@ -171,6 +186,15 @@ export function RightColumn({
               icon={FileCode}
               onClick={() => onSelect('yaml')}
             />
+          </div>
+        )}
+        {plannerPanel && (
+          <div
+            hidden={shown !== 'planner'}
+            data-testid="ww-right-column-planner"
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {plannerPanel}
           </div>
         )}
         <div

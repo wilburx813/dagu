@@ -63,12 +63,12 @@ function iconOf(entry: ActionCatalogEntry) {
 
 /** The actions that most workflows need, shown first when nothing is typed. */
 const POPULAR_ACTIONS = [
+  'harness.run',
+  'human.task',
   'run',
-  'http.request',
-  'dag.run',
   'router.route',
-  'jq.filter',
-  'log.write',
+  'dag.run',
+  'http.request',
 ];
 
 /**
@@ -77,10 +77,12 @@ const POPULAR_ACTIONS = [
  */
 const POPULAR_BLURBS: ReadonlyMap<string, string> = new Map(
   Object.entries({
-    run: 'Run a command in a shell.',
+    'harness.run': '调用本机 Agent CLI（Codex / AGY / Claude），可选模型与推理强度。',
+    'human.task': '插入人类节点：审阅产物、确认拍板或填写意见打回前序节点重做。',
+    run: '执行本地 Shell 命令、脚本或基准测试。',
     'http.request': 'Call a URL and keep the response.',
     'dag.run': 'Run another workflow as a step.',
-    'router.route': 'Send the run down one branch by a value.',
+    'router.route': '根据条件分支路由到不同下游节点。',
     'jq.filter': 'Reshape JSON with a jq expression.',
     'log.write': 'Write a message to the log.',
   })
@@ -413,7 +415,34 @@ export function AddStepPanel({
         closeLabel={ts('Close')}
         onClose={onClose}
       />
-      <div className="border-b border-border p-3">
+      <div className="space-y-2.5 border-b border-border p-3">
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            { name: 'harness.run', title: 'Agent 节点', sub: 'Codex / AGY' },
+            { name: 'human.task', title: '人类节点', sub: '审核 / 打回' },
+            { name: 'run', title: '命令节点', sub: 'Shell / 测试' },
+          ].map((quick) => {
+            const entry = catalog.find((c) => c.name === quick.name);
+            if (!entry) return null;
+            return (
+              <button
+                key={quick.name}
+                type="button"
+                onClick={() => pick(entry, false)}
+                onMouseEnter={() => hoverRef.current?.(entry)}
+                onMouseLeave={() => hoverRef.current?.(shown)}
+                className="flex flex-col items-start rounded-md border border-border bg-muted/30 px-2.5 py-2 text-left transition-colors hover:border-primary/50 hover:bg-primary/10"
+              >
+                <span className="text-xs font-semibold text-foreground">
+                  + {quick.title}
+                </span>
+                <span className="text-[10px] text-muted-foreground">
+                  {quick.sub}
+                </span>
+              </button>
+            );
+          })}
+        </div>
         <div className="relative">
           <Search
             className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground"

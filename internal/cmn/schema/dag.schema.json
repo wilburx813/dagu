@@ -5865,7 +5865,7 @@
       "anyOf": [
         {
           "type": "string",
-          "enum": ["aider", "amp", "claude", "cline", "codex", "copilot", "cursor", "deepseek", "droid", "gemini", "goose", "kilo", "kiro", "opencode", "pi", "qwen"],
+          "enum": ["agy", "aider", "amp", "claude", "cline", "codex", "copilot", "cursor", "deepseek", "droid", "gemini", "goose", "kilo", "kiro", "opencode", "pi", "qwen"],
           "description": "Built-in CLI harness provider."
         },
         {

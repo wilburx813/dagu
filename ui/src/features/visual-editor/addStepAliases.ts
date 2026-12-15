@@ -9,6 +9,18 @@ import type { AliasMap } from './canvas/paletteModel';
  * DAG schema: a test checks it.
  */
 export const ADD_STEP_ALIASES: AliasMap = {
+  agent: ['harness.run', 'agent.run'],
+  codex: ['harness.run'],
+  agy: ['harness.run'],
+  claude: ['harness.run'],
+  human: ['human.task'],
+  review: ['human.task'],
+  approve: ['human.task'],
+  人类: ['human.task'],
+  审核: ['human.task'],
+  拍板: ['human.task'],
+  命令: ['run'],
+  脚本: ['run'],
   bash: ['run'],
   echo: ['run', 'log.write'],
   curl: ['http.request'],

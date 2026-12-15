@@ -11,7 +11,7 @@ import (
 var configSchema = &jsonschema.Schema{
 	Type: "object",
 	Properties: map[string]*jsonschema.Schema{
-		"provider": {Type: "string", Description: "Harness provider name. Use a built-in CLI provider (aider, amp, claude, cline, codex, copilot, cursor, deepseek, droid, gemini, goose, kilo, kiro, opencode, pi, or qwen) or a custom top-level harnesses entry."},
+		"provider": {Type: "string", Description: "Harness provider name. Use a built-in CLI provider (agy, aider, amp, claude, cline, codex, copilot, cursor, deepseek, droid, gemini, goose, kilo, kiro, opencode, pi, or qwen) or a custom top-level harnesses entry."},
 		"skills": {
 			Type:        "array",
 			Description: "Agent Skills to put in the working directory before each attempt: the name of a skill of the skills directory, or a skill from GitHub.",

@@ -74,7 +74,15 @@ export function suggestedValues(schema: RJSFSchema): string[] | null {
       (value): value is string => typeof value === 'string'
     )
   );
-  return [...new Set(values)];
+  const unique = [...new Set(values)];
+  const preferred = ['codex', 'agy', 'claude'];
+  if (preferred.every((p) => unique.includes(p))) {
+    return [
+      ...preferred,
+      ...unique.filter((item) => !preferred.includes(item)),
+    ];
+  }
+  return unique;
 }
 
 /**

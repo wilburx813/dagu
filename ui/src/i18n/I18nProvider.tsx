@@ -30,11 +30,11 @@ type I18nContextValue = {
 };
 
 const defaultI18nContext: I18nContextValue = {
-  locale: 'en',
+  locale: 'zh-CN',
   catalogFailed: false,
   setLocale: () => {},
-  t: (key, values) => translate('en', key, values),
-  ts: (source, values) => translateStatic('en', source, values),
+  t: (key, values) => translate('zh-CN', key, values),
+  ts: (source, values) => translateStatic('zh-CN', source, values),
 };
 
 const I18nContext = createContext<I18nContextValue>(defaultI18nContext);

@@ -1,4 +1,4 @@
-import { LicenseBadge } from '@/components/LicenseBadge';
+import { SessionSidebarList } from '@/features/sessions/SessionSidebarList';
 import {
   Select,
   SelectContent,
@@ -89,7 +89,7 @@ type MainListItemsProps = {
   hideHeader?: boolean;
 };
 
-const DEFAULT_TITLE = 'Dagu';
+const DEFAULT_TITLE = '任务工作台';
 
 function getTitleInitial(title: string): string {
   return title.charAt(0).toUpperCase();
@@ -745,6 +745,11 @@ export const mainListItems = React.forwardRef<
 
         <CommandPaletteTrigger isOpen={isOpen} customColor={customColor} />
 
+        <SessionSidebarList
+          isOpen={Boolean(isOpen)}
+          onNavItemClick={onNavItemClick}
+        />
+
         <div className="space-y-0.5">
           <PinnedViewItems
             key={appBar.selectedRemoteNode}
@@ -860,11 +865,6 @@ export const mainListItems = React.forwardRef<
               {isOpen ? `v${config.version}` : config.version.split('.')[0]}
             </span>
           )}
-          <LicenseBadge
-            onNavigate={onNavItemClick}
-            compact={!isOpen}
-            className="font-mono text-[11px]"
-          />
         </div>
       </div>
     </div>

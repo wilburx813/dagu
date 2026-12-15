@@ -111,7 +111,7 @@ func HarnessSkillAgent(provider string) (string, bool) {
 		return "kiro-cli", true
 	case "qwen":
 		return "qwen-code", true
-	case "amp", "cline", "codex", "cursor", "droid", "goose", "kilo", "opencode", "pi":
+	case "agy", "amp", "cline", "codex", "cursor", "droid", "goose", "kilo", "opencode", "pi":
 		return provider, true
 	default:
 		return "", false

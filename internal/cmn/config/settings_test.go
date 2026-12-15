@@ -215,14 +215,13 @@ func TestSettingsListsAPIBasePath(t *testing.T) {
 	assert.Equal(t, Setting{Key: "api_base_path", Value: "/custom/api", Source: SourceFile}, settings["api_base_path"])
 }
 
-// With no auth.mode set, Load runs the server in builtin mode; the report
-// says so rather than showing an empty value.
+// With no auth.mode set, Load runs the server in none mode by default.
 func TestSettingsAuthMode(t *testing.T) {
 	t.Setenv("DAGU_AUTH_MODE", "")
 
 	t.Run("Default", func(t *testing.T) {
 		settings := loadSettings(t, "")
-		assert.Equal(t, Setting{Key: "auth.mode", Value: "builtin", Source: SourceDefault}, settings["auth.mode"])
+		assert.Equal(t, Setting{Key: "auth.mode", Value: "none", Source: SourceDefault}, settings["auth.mode"])
 	})
 
 	t.Run("File", func(t *testing.T) {

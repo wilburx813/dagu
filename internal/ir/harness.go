@@ -154,6 +154,7 @@ func (d *HarnessDefinition) ValidateConnection() error {
 type HarnessDefinitions map[string]*HarnessDefinition
 
 var builtinHarnessCLIProviders = map[string]struct{}{
+	"agy":      {},
 	"aider":    {},
 	"amp":      {},
 	"claude":   {},

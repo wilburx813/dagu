@@ -4,6 +4,10 @@
 import type { FieldProps } from '@rjsf/utils';
 import { useId, useLayoutEffect, useRef, type ReactElement } from 'react';
 import { ReferenceInput } from '@/features/visual-editor/references';
+import {
+  EFFORT_LABELS,
+  useLocalHarnesses,
+} from '@/features/sessions/api';
 import { useI18n } from '@/i18n/I18nProvider';
 import { I18nText } from '@/i18n/I18nText';
 import { findReferenceTokens } from '../../references/tokens';
@@ -11,6 +15,7 @@ import { SearchPicker, WaitingTrigger } from '../SearchPicker';
 import { contextConnections } from './ConnectionField';
 import { textOf, useFocusWithin } from './mcpFieldParts';
 import { FieldWarnings, PlainField } from './modelParts';
+import { useObjectData } from './ObjectTemplate';
 import {
   effortLevels,
   effortWarnings,
@@ -199,6 +204,8 @@ export function ModelField(props: FieldProps): ReactElement {
   const { ts } = useI18n();
   const typing = useFocusWithin<HTMLDivElement>();
   const step = useModelStep(props, contextConnections(registry.formContext));
+  const objectData = useObjectData() as Record<string, unknown> | undefined;
+  const { data: localHarnesses } = useLocalHarnesses();
   const warningsId = useId();
   // A reference picked from the list is edited in the text box that
   // replaces the list, which takes the focus once it renders.
@@ -219,8 +226,53 @@ export function ModelField(props: FieldProps): ReactElement {
     formData === undefined ||
     typeof formData === 'string' ||
     typeof formData === 'number';
-  if (!takesConnection(step) || !isText) {
+  if (!isText) {
     return <PlainField {...props} />;
+  }
+  if (!takesConnection(step)) {
+    const providerName =
+      typeof objectData?.provider === 'string'
+        ? objectData.provider.trim()
+        : '';
+    const localInfo = localHarnesses?.harnesses.find(
+      (h) => h.id === providerName
+    );
+    if (!localInfo || localInfo.models.length === 0) {
+      return <PlainField {...props} />;
+    }
+    const label = fieldTitle(props);
+    const labelId = `${fieldPathId.$id}__label`;
+    const locked = Boolean(disabled || readonly);
+    const value = textOf(formData);
+    const send = (next: string | undefined) => onChange(next, fieldPathId.path);
+    const localCatalog: CatalogModel[] = localInfo.models.map((m) => ({
+      id: m.id,
+      displayName: m.displayName,
+      efforts: localInfo.efforts as never,
+    }));
+    const placeholder = localInfo.defaultModel
+      ? `默认 (${localInfo.defaultModel})`
+      : '选择或输入模型（留空使用 CLI 默认）';
+    return (
+      <div className="space-y-1">
+        <FieldLabel
+          id={labelId}
+          label={label}
+          required={props.required}
+          description={props.schema.description}
+        />
+        <ModelPicker
+          id={fieldPathId.$id}
+          labelId={labelId}
+          value={value}
+          models={localCatalog}
+          aliases={[]}
+          placeholder={placeholder}
+          locked={locked}
+          onChange={send}
+        />
+      </div>
+    );
   }
   const label = fieldTitle(props);
   const labelId = `${fieldPathId.$id}__label`;
@@ -313,13 +365,65 @@ export function EffortField(props: FieldProps): ReactElement {
     props;
   const { ts } = useI18n();
   const step = useModelStep(props, contextConnections(registry.formContext));
+  const objectData = useObjectData() as Record<string, unknown> | undefined;
+  const { data: localHarnesses } = useLocalHarnesses();
   const warningsId = useId();
   if (
     !takesConnection(step) ||
     step.choices.state === 'plain' ||
     step.choices.state === 'failed'
   ) {
-    return <PlainField {...props} />;
+    const label = fieldTitle(props);
+    const labelId = `${fieldPathId.$id}__label`;
+    const value = textOf(formData);
+    const providerName =
+      typeof objectData?.provider === 'string'
+        ? objectData.provider.trim()
+        : '';
+    const localInfo = localHarnesses?.harnesses.find(
+      (h) => h.id === providerName
+    );
+    const localLevels = localInfo?.efforts ?? [
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ];
+    const kept =
+      value !== '' && !localLevels.includes(value) ? value : undefined;
+    return (
+      <div className="space-y-1">
+        <FieldLabel
+          id={labelId}
+          label={label}
+          required={props.required}
+          description={props.schema.description}
+        />
+        <select
+          id={fieldPathId.$id}
+          aria-labelledby={labelId}
+          className={SELECT_CLASS}
+          value={kept === undefined ? value : KEPT_LEVEL}
+          disabled={Boolean(disabled || readonly)}
+          onChange={(event) => {
+            const picked = event.target.value;
+            if (picked === KEPT_LEVEL) return;
+            onChange(picked === '' ? undefined : picked, fieldPathId.path);
+          }}
+        >
+          <option value="">默认（跟随 CLI 配置）</option>
+          {kept === undefined ? null : (
+            <option value={KEPT_LEVEL}>{kept}</option>
+          )}
+          {localLevels.map((lvl) => (
+            <option key={lvl} value={lvl}>
+              {EFFORT_LABELS[lvl] ?? lvl}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
   }
   const label = fieldTitle(props);
   const labelId = `${fieldPathId.$id}__label`;

@@ -93,6 +93,9 @@ import { translateStatic } from '@/i18n/translateStatic';
 import { I18nText } from '@/i18n/I18nText';
 
 const AdministrationPage = React.lazy(() => import('./pages/administration'));
+const SessionsPage = React.lazy(
+  () => import('./features/sessions/SessionsPage')
+);
 const APIKeysPage = React.lazy(() => import('./pages/api-keys'));
 const ServiceAccountsPage = React.lazy(
   () => import('./pages/service-accounts')
@@ -1133,6 +1136,14 @@ function AppInner({ config: initialConfig }: Props): React.ReactElement {
                                         <LazyRoutes>
                                           <Route
                                             path="/"
+                                            element={<SessionsPage />}
+                                          />
+                                          <Route
+                                            path="/sessions"
+                                            element={<SessionsPage />}
+                                          />
+                                          <Route
+                                            path="/overview"
                                             element={<OverviewPage />}
                                           />
                                           <Route

@@ -4,12 +4,10 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Status } from '@/api/v1/schema';
-import { useMonitoringOfferState } from '@/components/MonitoringOffer';
 import { useCanExecuteForWorkspace } from '@/contexts/AuthContext';
 import { useBackfillNotice } from '@/features/backfills/hooks/useBackfillNotice';
 import { useMissedSlotsNotice } from '@/features/backfills/hooks/useMissedSlotsNotice';
 import { useOpenSubRun } from '@/features/dags/components/common/SubRunStackModal';
-import { useIsMobile } from '@/hooks/useIsMobile';
 import { useI18n } from '@/i18n/I18nProvider';
 import type { WorkspaceNotice } from '../contracts';
 import { useWorkspaceRun } from '../data';
@@ -43,7 +41,6 @@ export function useWorkspaceNotices(): WorkspaceNotice[] {
   );
   const canBackfill = useCanExecuteForWorkspace(workspaceName);
   const dock = useDockCommands();
-  const offer = useMonitoringOfferState();
 
   const { notFound, hasRun, waiting, select } = run;
   const status = run.details?.status;
@@ -54,13 +51,7 @@ export function useWorkspaceNotices(): WorkspaceNotice[] {
     status === Status.Waiting && !!run.details?.humanTaskResumePending;
   const actionCount = waiting.approvals + waiting.humanTasks;
   const agentWaiting = waiting.agent > 0;
-  // Scheduled runs happen unattended, which is when alerts matter.
-  const runsOnSchedule = !!dagData.dag?.schedule?.length && !dagData.suspended;
-  // A phone keeps the top of the graph free: the offer stays in Settings.
-  const phone = useIsMobile();
-  const offerVisible = runsOnSchedule && offer.visible && !phone;
   const { setTab } = dock;
-  const { dismiss: dismissOffer } = offer;
   const waitingSubRun = useWaitingSubRun();
   const backfillNotice = useBackfillNotice(dagData.latestBackfill, remoteNode);
   const missedSlotsNotice = useMissedSlotsNotice(
@@ -121,16 +112,23 @@ export function useWorkspaceNotices(): WorkspaceNotice[] {
       });
     }
     if (actionCount > 0) {
+      const stepName = waiting.firstWaitingStep;
       notices.push({
         id: 'actions-waiting',
-        tone: 'info',
-        message:
-          actionCount === 1
-            ? ts('An action is waiting.')
-            : ts('{count} actions are waiting.', { count: actionCount }),
+        tone: 'warning',
+        message: stepName
+          ? `人类节点「${stepName}」正在等待你的审批或打回意见`
+          : `${actionCount} 个人类节点正在等待你的决策`,
         action: {
-          label: ts('Open actions'),
-          run: () => setTab('actions', { user: true }),
+          label: '立即处理审批',
+          run: () => {
+            if (stepName) {
+              const p = new URLSearchParams(window.location.search);
+              p.set('step', stepName);
+              navigate({ search: `?${p.toString()}` }, { replace: true });
+            }
+            setTab('actions', { user: true });
+          },
         },
         priority: RUN_NOTICE_PRIORITY['actions-waiting'],
       });
@@ -152,37 +150,22 @@ export function useWorkspaceNotices(): WorkspaceNotice[] {
     if (missedSlotsNotice) {
       notices.push(missedSlotsNotice);
     }
-    if (offerVisible) {
-      notices.push({
-        id: 'monitoring-offer',
-        tone: 'info',
-        message: ts('Get an email if this server stops'),
-        action: {
-          label: ts('Set up for free'),
-          run: () => navigate('/settings#monitoring'),
-        },
-        dismissible: true,
-        dismiss: dismissOffer,
-        priority: RUN_NOTICE_PRIORITY['monitoring-offer'],
-      });
-    }
     return notices;
   }, [
     ts,
     navigate,
     select,
     setTab,
-    dismissOffer,
     notFound,
     hasRun,
     resumePending,
     taskResumePending,
     agentWaiting,
     actionCount,
+    waiting.firstWaitingStep,
     waitingSubRun,
     backfillNotice,
     missedSlotsNotice,
-    offerVisible,
   ]);
 }
 

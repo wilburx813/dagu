@@ -11,6 +11,7 @@ import (
 
 func TestBuiltinCLIHarnessProviderNamesSorted(t *testing.T) {
 	assert.Equal(t, []string{
+		"agy",
 		"aider",
 		"amp",
 		"claude",

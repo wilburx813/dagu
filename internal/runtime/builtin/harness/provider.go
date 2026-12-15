@@ -6,7 +6,9 @@ package harness
 import (
 	"fmt"
 	"io"
+	"maps"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dagucloud/dagu/v2/internal/ir"
@@ -34,6 +36,9 @@ func (p *providerDescriptor) buildInvocation(flags map[string]any, prompt, scrip
 	if p.stdinMode == builtinStdinFold {
 		prompt = promptAndScript(prompt, script)
 		script = ""
+	}
+	if p.name == "codex" {
+		flags = normalizeCodexLocalFlags(flags)
 	}
 
 	args := append([]string(nil), p.prefixArgs...)
@@ -70,6 +75,7 @@ func (p *providerDescriptor) promptArgs(prompt string) []string {
 }
 
 var builtinProviderCatalog = []providerDescriptor{
+	{name: "agy", binary: "agy", promptMode: ir.HarnessPromptModeFlag, promptFlag: "-p", defaultConfig: map[string]any{"sandbox": true}},
 	{name: "claude", binary: "claude", promptMode: ir.HarnessPromptModeFlag, promptFlag: "-p"},
 	{name: "codex", binary: "codex", prefixArgs: []string{"exec"}, promptMode: ir.HarnessPromptModeArg, defaultConfig: map[string]any{"skip-git-repo-check": true}},
 	{name: "copilot", binary: "copilot", promptMode: ir.HarnessPromptModeFlag, promptFlag: "-p"},
@@ -115,4 +121,40 @@ func getProvider(name string) (*providerDescriptor, error) {
 		return nil, fmt.Errorf("harness: unknown provider %q; registered: %v", name, names)
 	}
 	return p, nil
+}
+
+// normalizeCodexLocalFlags translates step-level effort into Codex's
+// model_reasoning_effort config key when running without a managed model
+// connection, because `codex exec` has no `--effort` CLI flag.
+func normalizeCodexLocalFlags(flags map[string]any) map[string]any {
+	rawEffort, hasEffort := flags[codexEffortKey]
+	if !hasEffort {
+		return flags
+	}
+	cloned := maps.Clone(flags)
+	delete(cloned, codexEffortKey)
+	effort := strings.TrimSpace(fmt.Sprint(rawEffort))
+	if effort == "" || rawEffort == nil {
+		return cloned
+	}
+	entry := "model_reasoning_effort=" + strconv.Quote(effort)
+	switch prev := cloned[codexConfigFlag].(type) {
+	case []string:
+		cloned[codexConfigFlag] = append(append([]string(nil), prev...), entry)
+	case []any:
+		merged := make([]string, 0, len(prev)+1)
+		for _, item := range prev {
+			merged = append(merged, fmt.Sprint(item))
+		}
+		cloned[codexConfigFlag] = append(merged, entry)
+	case string:
+		if prev != "" {
+			cloned[codexConfigFlag] = []string{prev, entry}
+		} else {
+			cloned[codexConfigFlag] = []string{entry}
+		}
+	default:
+		cloned[codexConfigFlag] = []string{entry}
+	}
+	return cloned
 }

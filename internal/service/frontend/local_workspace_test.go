@@ -20,12 +20,3 @@ func TestBuildStarterSessionYAMLIsValidSpec(t *testing.T) {
 	assert.Equal(t, "/tmp/session-work", dag.WorkingDir)
 	require.Len(t, dag.Steps, 2)
 }
-
-func TestParsePlannerReply(t *testing.T) {
-	raw := "已为你构建双路并行分析 + 人工审核流程。\n\n```yaml\ndescription: 测试任务\ntype: graph\nsteps:\n  - id: s1\n    run: echo ok\n```\n"
-	summary, yml := parsePlannerReply(raw)
-	assert.Equal(t, "已为你构建双路并行分析 + 人工审核流程。", summary)
-	assert.Contains(t, yml, "description: 测试任务")
-	_, err := spec.LoadYAML(context.Background(), []byte(yml))
-	require.NoError(t, err)
-}

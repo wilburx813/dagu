@@ -1392,7 +1392,7 @@ func (srv *Server) Serve(ctx context.Context) error {
 	}
 
 	srv.setupRegisteredRoutes(ctx, r, apiV1BasePath)
-	srv.setupPlannerRoutes(ctx, r, apiV1BasePath)
+	srv.setupLocalWorkspaceRoutes(ctx, r, apiV1BasePath)
 
 	if err := srv.setupAPIRoutes(ctx, r, apiV1BasePath); err != nil {
 		return err

@@ -2,35 +2,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useState } from 'react';
-import { LAPTOP_QUERY, matchesQuery } from '@/lib/breakpoints';
 import { writeLocalStorage } from '@/lib/local-storage-migration';
 
-/** Storage key of the right column of the workflow page: 'planner', 'workflow', 'yaml' or 'none'. */
-export const RIGHT_COLUMN_KEY = 'dagu.workspace.rightColumn.v2';
+/** Storage key of the right column of the workflow page: 'workflow', 'yaml' or 'none'. */
+export const RIGHT_COLUMN_KEY = 'dagu.workspace.rightColumn';
 
 /** The tab that the right column shows. */
-export type RightColumnTab = 'planner' | 'workflow' | 'yaml';
+export type RightColumnTab = 'workflow' | 'yaml';
 
 /**
- * Defaults to the AI Planner tab so users can immediately orchestrate tasks via
- * natural language while viewing the live canvas.
+ * Defaults to collapsed (null) so the DAG canvas gets maximum horizontal space
+ * (especially inside VS Code Simple Browser); clicking a step temporarily opens
+ * the step inspector, and users can open Workflow or YAML anytime.
  */
 function storedTab(): RightColumnTab | null {
   try {
     const stored = window.localStorage.getItem(RIGHT_COLUMN_KEY);
-    if (stored === 'planner' || stored === 'workflow' || stored === 'yaml')
-      return stored;
-    if (stored === 'none') return null;
+    if (stored === 'workflow' || stored === 'yaml') return stored;
+    return null;
   } catch {
-    return 'planner';
+    return null;
   }
-  return matchesQuery(LAPTOP_QUERY, true) ? 'planner' : null;
 }
 
-/**
- * The tab of the right column of the workflow page and its setter; null
- * collapses the column. The choice is stored for every workflow.
- */
 export function useRightColumn(): [
   RightColumnTab | null,
   (tab: RightColumnTab | null) => void,

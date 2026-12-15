@@ -32,49 +32,14 @@ export interface LocalHarnessesResponse {
   harnesses: LocalHarnessInfo[];
 }
 
-export interface PlannerMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  yaml?: string;
-  provider?: string;
-  effort?: string;
-  timestamp: string;
-}
-
-export interface PlannerStateResponse {
-  provider: string;
-  effort: string;
-  messages: PlannerMessage[];
-}
-
-export interface PlannerChatRequest {
-  message: string;
-  provider: string;
-  model?: string;
-  effort?: string;
-  currentYaml?: string;
-  autoApply?: boolean;
-}
-
-export interface PlannerChatResponse {
-  reply: string;
-  yaml?: string;
-  applied: boolean;
-  messages: PlannerMessage[];
-}
-
 export interface CreateSessionRequest {
   title?: string;
   workingDir?: string;
-  provider?: string;
-  effort?: string;
-  initialPrompt?: string;
 }
 
 export interface CreateSessionResponse {
   fileName: string;
   title: string;
-  plannerError?: string;
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -109,21 +74,6 @@ export function useLocalHarnesses() {
   );
 }
 
-export function usePlannerState(fileName: string | null) {
-  const config = useConfig();
-  const apiURL = resolveApiURL(config?.apiURL);
-  return useSWR<PlannerStateResponse>(
-    fileName ? ['local-planner', apiURL, fileName] : null,
-    () =>
-      fetchJSON<PlannerStateResponse>(
-        `${apiURL}/local-planner/${encodeURIComponent(fileName!)}`
-      ),
-    {
-      revalidateOnFocus: false,
-    }
-  );
-}
-
 export async function createLocalSession(
   req: CreateSessionRequest
 ): Promise<CreateSessionResponse> {
@@ -132,30 +82,6 @@ export async function createLocalSession(
     method: 'POST',
     body: JSON.stringify(req),
   });
-}
-
-export async function sendPlannerTurn(
-  fileName: string,
-  req: PlannerChatRequest
-): Promise<PlannerChatResponse> {
-  const apiURL = resolveApiURL();
-  return fetchJSON<PlannerChatResponse>(
-    `${apiURL}/local-planner/${encodeURIComponent(fileName)}`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-    }
-  );
-}
-
-export async function clearPlannerHistory(fileName: string): Promise<void> {
-  const apiURL = resolveApiURL();
-  await fetchJSON<{ ok: boolean }>(
-    `${apiURL}/local-planner/${encodeURIComponent(fileName)}`,
-    {
-      method: 'DELETE',
-    }
-  );
 }
 
 export const EFFORT_LABELS: Record<string, string> = {

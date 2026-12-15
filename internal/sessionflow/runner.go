@@ -562,6 +562,10 @@ func (e *Engine) runCoordinator(
 				}
 				alreadyRanInSession := ns.Iterations > 0 && prevSID != ""
 
+				// Sync any manual turns the user ran directly in an external CLI terminal
+				// before assembling upstream handoff context!
+				_, _ = e.syncExternalCLISessionOutputs(graph, state)
+
 				var contextNotesText, handoffText string
 				var outEdges []EdgeSpec
 				if !alreadyRanInSession {
@@ -1408,6 +1412,13 @@ func (defaultCLIExecutor) RunAgent(ctx context.Context, req AgentExecRequest) (s
 		errDetail := strings.TrimSpace(stderrBuf.String())
 		if errDetail == "" {
 			errDetail = strings.TrimSpace(rawStdout)
+		}
+		if strings.Contains(errDetail, "already has an active writer") {
+			return reply, sid, stderrBuf.String(), fmt.Errorf(
+				"该 %s 会话 (%s) 当前正在你的外部终端中打开，请先在终端按 Ctrl+C 退出该 TUI 后再由工作流运行（或直接在终端里聊完，画布会自动同步它的最新输出，随后点下一节点的「从此流转」继续）",
+				strings.ToUpper(harnessName),
+				req.PrevSessionID,
+			)
 		}
 		if len(errDetail) > 800 {
 			errDetail = errDetail[len(errDetail)-800:]

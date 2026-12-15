@@ -384,6 +384,25 @@ func (e *Engine) StartFileWatcher(ctx context.Context) {
 					}
 				}
 				initialized = true
+
+				// Also live-sync external CLI terminal turns back into idle/waiting Sessions
+				// so manual `agy -r` / `codex resume` edits automatically reflect on the canvas!
+				for name := range prevSessions {
+					id := strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
+					e.mu.Lock()
+					_, active := e.activeRuns[id]
+					e.mu.Unlock()
+					if active {
+						continue
+					}
+					if g, _, lErr := e.LoadSession(id); lErr == nil {
+						st, _ := e.LoadRunState(id)
+						if nextSt, synced := e.syncExternalCLISessionOutputs(g, st); synced && nextSt != nil {
+							_ = e.saveRunState(nextSt)
+							e.broadcast(SSEEvent{Type: "run_updated", SessionID: id})
+						}
+					}
+				}
 			}
 		}
 	}()
@@ -473,6 +492,15 @@ func (e *Engine) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runState, _ := e.LoadRunState(id)
+	e.mu.Lock()
+	_, active := e.activeRuns[g.ID]
+	e.mu.Unlock()
+	if !active {
+		if nextSt, synced := e.syncExternalCLISessionOutputs(g, runState); synced && nextSt != nil {
+			runState = nextSt
+			_ = e.saveRunState(runState)
+		}
+	}
 	writeHTTPJSON(w, http.StatusOK, map[string]any{
 		"graph":    g,
 		"yaml":     yml,
@@ -506,6 +534,15 @@ func (e *Engine) handlePutSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runState, _ := e.LoadRunState(id)
+	e.mu.Lock()
+	_, active := e.activeRuns[g.ID]
+	e.mu.Unlock()
+	if !active {
+		if nextSt, synced := e.syncExternalCLISessionOutputs(g, runState); synced && nextSt != nil {
+			runState = nextSt
+			_ = e.saveRunState(runState)
+		}
+	}
 	writeHTTPJSON(w, http.StatusOK, map[string]any{
 		"graph":    g,
 		"yaml":     yml,

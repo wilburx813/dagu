@@ -6,6 +6,7 @@ package sessionflow
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -235,4 +236,201 @@ func truncateRunes(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[:maxRunes]) + "…"
+}
+
+// syncExternalCLISessionOutputs inspects on-disk transcripts for any Agent nodes
+// bound to a local CLI session (`session_id` or `cliSessionId`). When the user
+// manually `resume`s an Agent in their own terminal, its latest completed reply
+// is automatically synced back into `NodeRunState.LatestOutput` so downstream
+// workflow handoff ("从此流转") seamlessly picks up manual work without breaking the flow.
+func (e *Engine) syncExternalCLISessionOutputs(g *SessionGraph, st *RunState) (*RunState, bool) {
+	if g == nil {
+		return st, false
+	}
+	changed := false
+	for _, n := range g.Nodes {
+		if n.Kind != NodeKindAgent {
+			continue
+		}
+		var ns *NodeRunState
+		if st != nil && st.NodeStates != nil {
+			ns = st.NodeStates[n.ID]
+		}
+		if ns != nil && ns.Status == RunStatusRunning {
+			continue
+		}
+		sid := strings.TrimSpace(n.SessionID)
+		if sid == "" && ns != nil {
+			sid = strings.TrimSpace(ns.CLISessionID)
+		}
+		if sid == "" {
+			continue
+		}
+
+		diskReply := readLatestCLIReplyFromDisk(n.Harness, sid)
+		if diskReply == "" {
+			continue
+		}
+		cleanReply, _ := stripRouteTag(diskReply)
+		if cleanReply == "" {
+			continue
+		}
+
+		if st == nil {
+			now := time.Now().Format(time.RFC3339)
+			st = &RunState{
+				RunID:        fmt.Sprintf("run-%d", time.Now().UnixMilli()),
+				SessionID:    g.ID,
+				Status:       RunStatusIdle,
+				StartedAt:    now,
+				UpdatedAt:    now,
+				ActiveNodes:  []string{},
+				WaitingNodes: []string{},
+				NodeStates:   make(map[string]*NodeRunState, len(g.Nodes)),
+				EdgeCounts:   make(map[string]int),
+			}
+		}
+		if st.NodeStates == nil {
+			st.NodeStates = make(map[string]*NodeRunState, len(g.Nodes))
+		}
+		if ns == nil {
+			ns = &NodeRunState{
+				NodeID: n.ID,
+				Status: RunStatusSucceeded,
+			}
+			st.NodeStates[n.ID] = ns
+		}
+		if ns.LatestOutput != cleanReply || ns.CLISessionID != sid {
+			ns.CLISessionID = sid
+			ns.LatestOutput = cleanReply
+			if ns.Iterations == 0 {
+				ns.Iterations = 1
+			}
+			if ns.Status == RunStatusIdle || ns.Status == RunStatusFailed {
+				ns.Status = RunStatusSucceeded
+				ns.LatestError = ""
+			}
+			st.UpdatedAt = time.Now().Format(time.RFC3339)
+			changed = true
+		}
+	}
+	return st, changed
+}
+
+func readLatestCLIReplyFromDisk(harness, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(harness), "agy") {
+		return readLatestAgyReply(sessionID)
+	}
+	return readLatestCodexReply(sessionID)
+}
+
+func readLatestAgyReply(sessionID string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	logsDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs")
+	p := filepath.Join(logsDir, "transcript_full.jsonl")
+	if _, stErr := os.Stat(p); stErr != nil {
+		p = filepath.Join(logsDir, "transcript.jsonl")
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var latest string
+	for scanner.Scan() {
+		var row struct {
+			Type      string          `json:"type"`
+			Status    string          `json:"status"`
+			Content   string          `json:"content"`
+			ToolCalls json.RawMessage `json:"tool_calls"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
+			continue
+		}
+		if row.Type != "PLANNER_RESPONSE" || row.Status != "DONE" {
+			continue
+		}
+		tcTrim := strings.TrimSpace(string(row.ToolCalls))
+		if tcTrim != "" && tcTrim != "null" && tcTrim != "[]" {
+			continue
+		}
+		if txt := strings.TrimSpace(row.Content); txt != "" {
+			latest = txt
+		}
+	}
+	return latest
+}
+
+func readLatestCodexReply(sessionID string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	root := filepath.Join(home, ".codex", "sessions")
+	var bestPath string
+	var bestMtime time.Time
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") || !strings.Contains(d.Name(), sessionID) {
+			return nil
+		}
+		if info, iErr := d.Info(); iErr == nil && info.ModTime().After(bestMtime) {
+			bestMtime = info.ModTime()
+			bestPath = p
+		}
+		return nil
+	})
+	if bestPath == "" {
+		return ""
+	}
+	f, err := os.Open(bestPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var latest string
+	for scanner.Scan() {
+		var row struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type             string `json:"type"`
+				Role             string `json:"role"`
+				LastAgentMessage string `json:"last_agent_message"`
+				Content          []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
+			continue
+		}
+		pl := row.Payload
+		if row.Type == "event_msg" && pl.Type == "task_complete" && strings.TrimSpace(pl.LastAgentMessage) != "" {
+			latest = strings.TrimSpace(pl.LastAgentMessage)
+			continue
+		}
+		if row.Type == "response_item" && pl.Type == "message" && pl.Role == "assistant" {
+			var parts []string
+			for _, c := range pl.Content {
+				if t := strings.TrimSpace(c.Text); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			if len(parts) > 0 {
+				latest = strings.Join(parts, "\n")
+			}
+		}
+	}
+	return latest
 }
